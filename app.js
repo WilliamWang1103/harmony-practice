@@ -1009,7 +1009,7 @@ function renderMusicXml(container, url) {
 // —— MusicXML → 习题编辑器小节数据（四声部钢琴缩编）——
 function hwKeyIndexFromFifths(fifths, mode) {
     if (mode === 'minor') {
-        const map = { 0: 13, 1: 14, 2: 15, 3: 16, 4: 17, 5: 18, 6: 18, '-1': 19, '-2': 20, '-3': 21, '-4': 22, '-5': 23, '-6': 23 };
+        const map = { 0: 13, 1: 14, 2: 15, 3: 16, 4: 17, 5: 18, 6: 19, '-1': 20, '-2': 21, '-3': 22, '-4': 23, '-5': 24, '-6': 25 };
         return map[fifths] != null ? map[fifths] : 13;
     }
     const map = { 0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, '-1': 7, '-2': 8, '-3': 9, '-4': 10, '-5': 11, '-6': 12 };
@@ -3321,16 +3321,23 @@ function hwShowCheckSummary(results) {
     const el = document.getElementById('hw-check-summary');
     if (!el) return;
     if (!results.length) { el.innerHTML = '<div>尚未放置和弦标记，无法检查。请先用「标记」模式点拍位放置 T/S/D。</div>'; return; }
-    const total = results.reduce((sum, r) => sum + (r && r.score ? r.score : 0), 0);
-    const full = results.length * 5;
+    let shown = results, extra = 0;
+    const quizCfg = (typeof window.__hwQuizCheck === 'object' && window.__hwQuizCheck) ? window.__hwQuizCheck : null;
+    if (quizCfg && typeof quizCfg.maxChords === 'number' && quizCfg.maxChords >= 0) {
+        // 考试连接题等固定和弦数量的题目：只评前 N 个和弦，多余标记不参与计分（只减标记分，不误扣音分）
+        shown = results.slice().sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0))).slice(0, quizCfg.maxChords);
+        extra = results.length - shown.length;
+    }
+    const total = shown.reduce((sum, r) => sum + (r && r.score ? r.score : 0), 0);
+    const full = shown.length * 5;
     const header = '<div class="hw-score-total">总分：' + total + ' / ' + full + ' 分</div>';
-    el.innerHTML = header + results.map(r => {
+    el.innerHTML = header + shown.map(r => {
         if (!r) return '';
         const loc = '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍';
         const s = r.score != null ? r.score : 0;
         if (r.ok) return '<div class="hw-ok">✓ ' + loc + '：正确（' + s + '分）</div>';
         return '<div class="hw-bad">✗ ' + loc + '：' + (r.errors || []).join('；') + '（' + s + '分）</div>';
-    }).join('');
+    }).join('') + (extra > 0 ? '<div class="hw-bad">⚠ 检测到 ' + extra + ' 个多余和弦标记，不计分（只减标记分，不影响音分）</div>' : '');
 }
 let hwPlaybackAnimId = null;
 let hwPlaybackCursorEl = null;

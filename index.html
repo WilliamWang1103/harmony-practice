@@ -201,8 +201,6 @@
                 <div id="homework-content" class="homework-content" style="display:none;">
                     <div class="hw-topbar">
                         <button id="hw-back-btn" class="hw-back-btn"><i class="fas fa-arrow-left"></i> 返回教学</button>
-                        <button id="hw-submit-quiz-btn" class="hw-back-btn" style="display:none; color:#2e7d32;"><i
-                                class="fas fa-check"></i> 完成本题并返回</button>
                     </div>
                     <div class="action-bar">
                         <button id="hw-play-btn">▶ 播放</button>
@@ -290,6 +288,10 @@
                     <div id="hw-quiz-img" class="hw-quiz-img" style="display:none;"></div>
                     <div id="hw-score" class="hw-score"></div>
                     <div id="hw-check-summary" class="hw-check-summary"></div>
+                    <div id="hw-quiz-actions" class="hw-quiz-actions" style="display:none;">
+                        <button id="hw-submit-quiz-btn" class="hw-back-btn"><i
+                                class="fas fa-check"></i> 返回答题卡</button>
+                    </div>
                 </div>
 
                 <!-- 钢琴底部按钮（默认收起，点击从底部滑出） -->
@@ -557,6 +559,10 @@
                 <input id="quiz-edit-answer-m2" class="form-input" placeholder="小节2 和弦标记（如：S）" style="margin-bottom:4px;">
                 <input id="quiz-edit-answer-m3" class="form-input" placeholder="小节3 和弦标记" style="margin-bottom:4px;">
                 <input id="quiz-edit-answer-m4" class="form-input" placeholder="小节4 和弦标记">
+            </div>
+            <div class="quiz-edit-row" id="quiz-edit-harmonize-row" style="display:none;">
+                <label>参考答案调性（配和声题评分用，学生选对得 2 分）</label>
+                <select id="quiz-edit-answer-harmonize-key" class="form-input"></select>
             </div>
             <div class="quiz-edit-actions">
                 <button id="quiz-edit-cancel" class="btn">取消</button>

@@ -1465,6 +1465,18 @@ body {
     box-shadow: 0 2px 6px rgba(230, 74, 26, 0.35);
 }
 
+/* 考试主观题「返回答题卡」按钮：固定在内容区右下角，随滚动保持在底部可见 */
+.hw-quiz-actions {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+    padding: 8px 0;
+    background: linear-gradient(transparent, rgba(248, 249, 250, 0.92));
+    z-index: 5;
+}
+
 .action-bar {
     display: flex;
     align-items: center;

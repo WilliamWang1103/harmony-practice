@@ -421,6 +421,9 @@ const Quiz = (function () {
             $(id).value = (ansObj.measures && ansObj.measures[i]) || '';
         });
         syncEditTypeUI();
+        ensureHarmonizeKeyOptions();
+        const hkSel = $('quiz-edit-answer-harmonize-key');
+        if (hkSel) hkSel.value = (q && typeof q.answerKey === 'number' && q.answerKey >= 0) ? q.answerKey : -1;
         renderAnswerOptions(q ? q.answer : '');
         $('quiz-edit-modal').style.display = 'flex';
     }
@@ -436,6 +439,7 @@ const Quiz = (function () {
         $('quiz-edit-answer-choice-row').style.display = (type === 'choice') ? '' : 'none';
         $('quiz-edit-answer-judge-row').style.display = (type === 'judge') ? '' : 'none';
         $('quiz-edit-analysis-row').style.display = (type === 'analysis') ? '' : 'none';
+        $('quiz-edit-harmonize-row').style.display = (type === 'harmonize') ? '' : 'none';
         updateJudgeButtons();
     }
 
@@ -458,6 +462,21 @@ const Quiz = (function () {
         if (currentAnswer && opts.some(o => o.label === currentAnswer)) sel.value = currentAnswer;
     }
 
+    function ensureHarmonizeKeyOptions() {
+        const sel = $('quiz-edit-answer-harmonize-key');
+        if (!sel || sel.options.length > 0) return;
+        const opt = document.createElement('option');
+        opt.value = '-1';
+        opt.textContent = '（未设置，不判调）';
+        sel.appendChild(opt);
+        (typeof HW_KEY_OPTIONS !== 'undefined' ? HW_KEY_OPTIONS : []).forEach((k, i) => {
+            const o = document.createElement('option');
+            o.value = String(i);
+            o.textContent = k.letter + k.acc + ' ' + (k.major ? '大调' : '小调');
+            sel.appendChild(o);
+        });
+    }
+
     function saveEdit() {
         const type = $('quiz-edit-type').value;
         const score = parseFloat($('quiz-edit-score').value) || 0;
@@ -469,7 +488,8 @@ const Quiz = (function () {
             type, score, text,
             image: editState.imageDataUrl || '',
             options: [],
-            answer: type === 'judge' ? (editState.judgeAnswer === true) : ''
+            answer: type === 'judge' ? (editState.judgeAnswer === true) : '',
+            answerKey: null
         };
         if (type === 'choice') {
             const optText = $('quiz-edit-options').value;
@@ -484,6 +504,9 @@ const Quiz = (function () {
                 key: $('quiz-edit-answer-key').value.trim(),
                 measures: ['m1', 'm2', 'm3', 'm4'].map(s => $('quiz-edit-answer-' + s).value.trim())
             };
+        } else if (type === 'harmonize') {
+            const hk = parseInt($('quiz-edit-answer-harmonize-key').value, 10);
+            obj.answerKey = (typeof hk === 'number' && hk >= 0) ? hk : null;
         }
 
         if (editState.id) {
@@ -501,10 +524,14 @@ const Quiz = (function () {
     function quizStart(chapterId) {
         const qs = bank.filter(q => Number(q.chapter) === Number(chapterId));
         if (!qs.length) { alert('该章节暂无题目'); return; }
-        const shuffled = qs.slice().sort(() => Math.random() - 0.5);
+        // 按答题卡顺序（题型分组 + 组内题库原顺序）作答，不打乱
+        const TYPE_ORDER = ['choice', 'judge', 'link', 'analysis', 'harmonize'];
+        const ordered = [];
+        TYPE_ORDER.forEach(t => { qs.filter(q => q.type === t).forEach(q => ordered.push(q)); });
+        qs.forEach(q => { if (TYPE_ORDER.indexOf(q.type) < 0) ordered.push(q); });
         session = {
             chapterId: Number(chapterId),
-            questions: shuffled,
+            questions: ordered,
             index: 0,
             answers: {},       // 题 id -> 作答值（字母/bool/数字得分/文本）
             submitted: false
@@ -537,7 +564,7 @@ const Quiz = (function () {
                 `<button class="quiz-option${cur === false ? ' selected' : ''}" data-judge="false">✗ 错</button>` +
                 '</div>';
         } else if (q.type === 'link' || q.type === 'harmonize') {
-            const got = (typeof cur === 'number') ? cur : null;
+            const got = quizSubjScore(cur);
             body += `<div class="quiz-subj-score">${got != null ? '当前得分：<b>' + got + '</b> / ' + q.score + ' 分' : '尚未作答'}</div>` +
                 `<button class="quiz-subj-btn" data-act="open-subj">🎹 去作答（五线谱）</button>`;
         } else if (q.type === 'analysis') {
@@ -597,6 +624,28 @@ const Quiz = (function () {
         if (imgEl) { imgEl.style.display = q.image ? 'block' : 'none'; imgEl.innerHTML = q.image ? `<img src="${q.image}" alt="题目图片">` : ''; }
 
         hwResetState();
+
+        // 连接题：固定和弦数量，评分/检查摘要不因多余标记而超限
+        if (q.type === 'link') {
+            window.__hwQuizCheck = { maxChords: Math.max(1, Math.round(((q.score || 0) - 2) / 4)) };
+        } else {
+            window.__hwQuizCheck = null;
+        }
+
+        // 再次进入作答时，恢复上一次保存的音符/和弦标记/调性（交卷前不清空作答结果）
+        const saved = session.answers[q.id];
+        if (saved && typeof saved === 'object' && Array.isArray(saved.measures)) {
+            hwState.measures = JSON.parse(JSON.stringify(saved.measures));
+            if (typeof saved.keyIndex === 'number') hwState.keyIndex = saved.keyIndex;
+            if (saved.timeSig) {
+                hwState.timeSig = saved.timeSig;
+                const timeSel = document.getElementById('hw-time-select');
+                if (timeSel) timeSel.value = saved.timeSig;
+            }
+            if (Array.isArray(saved.ties)) hwState.ties = JSON.parse(JSON.stringify(saved.ties));
+            hwState.checkResults = null; // 旧的 ✓/✗ 不再保留，进入后可重新检查
+        }
+
         hwBuildKeySelect();
         hwBuildFuncButtons();
         hwBuildInvButtons();
@@ -609,6 +658,7 @@ const Quiz = (function () {
         document.getElementById('practice-content').style.display = 'none';
         document.getElementById('homework-content').style.display = 'block';
         document.getElementById('hw-submit-quiz-btn').style.display = '';
+        document.getElementById('hw-quiz-actions').style.display = '';
         document.getElementById('hw-back-btn').style.display = 'none';
         if (typeof appState !== 'undefined') appState.currentMode = 'homework';
         pageManager.switchToPage('learn-page');
@@ -636,18 +686,29 @@ const Quiz = (function () {
     }
 
     function quizFinishSubjective() {
-        if (!session) return;
+        if (!session || !hwState) return;
         const q = session.questions[session.index];
 
-        if (!hwState.checkResults) hwRunCheck();
-        const results = hwState.checkResults || [];
-        const total = results.reduce((s, r) => s + (Number(r.score) || 0), 0);
-        const full = results.length * 5;
-        const percent = full ? (total / full) : 0;
-        session.answers[q.id] = Math.round(percent * Number(q.score) * 10) / 10;
+        // 尚未检查（或检查结果已被编辑清空）时，先运行一次和声规则检查
+        if (!hwState.checkResults) { try { hwRunCheck(); } catch (e) { /* 检查异常不影响返回 */ } }
+        const results = (hwState.checkResults || []).filter(Boolean).map(r => ({
+            m: r.m, beat: r.beat, ok: !!r.ok, errors: (r.errors || []).slice(), score: Number(r.score) || 0
+        }));
+        const ans = {
+            keyIndex: hwState.keyIndex,
+            timeSig: hwState.timeSig,
+            measures: JSON.parse(JSON.stringify(hwState.measures || [])),
+            ties: JSON.parse(JSON.stringify(hwState.ties || [])),
+            checkResults: results,
+            answered: quizHasMeasuresContent(hwState.measures)
+        };
+        ans.score = quizScoreSubjective(q, ans);
+        session.answers[q.id] = ans;
 
+        window.__hwQuizCheck = null;
         if (typeof appState !== 'undefined') appState.currentChapter = quizPrevChapter;
         document.getElementById('hw-submit-quiz-btn').style.display = 'none';
+        document.getElementById('hw-quiz-actions').style.display = 'none';
         document.getElementById('hw-back-btn').style.display = '';
         document.getElementById('homework-content').style.display = 'none';
         pageManager.switchToPage('quiz-page');
@@ -664,11 +725,94 @@ const Quiz = (function () {
     function quizNormSeq(s) {
         return String(s || '').replace(/\s+/g, '').replace(/[，,、;；]/g, ',').replace(/64/g, '46').toLowerCase();
     }
+    // 主观题答案是否包含实际作答内容（写入音符或和弦标记）
+    function quizHasMeasuresContent(measures) {
+        return (measures || []).some(m => {
+            if (!m || typeof m !== 'object') return false;
+            const hasNote = !!(m.voices && ['S', 'A', 'T', 'B'].some(v => (m.voices[v] || []).length > 0));
+            const hasLabel = !!(m.chordLabels && m.chordLabels.length > 0);
+            return hasNote || hasLabel;
+        });
+    }
+    // 取主观题已保存的得分（兼容旧的 number 形式）
+    function quizSubjScore(ans) {
+        if (typeof ans === 'number') return ans;
+        if (ans && typeof ans === 'object' && typeof ans.score === 'number') return ans.score;
+        return null;
+    }
     function quizIsEmpty(ans) {
         if (ans === undefined || ans === null) return true;
+        if (typeof ans === 'number') return false;
         if (typeof ans === 'string') return ans.trim() === '';
-        if (typeof ans === 'object') return !((ans.key || '').trim() || (ans.measures || []).some(x => (x || '').trim()));
+        if (typeof ans === 'object') {
+            // 主观题（连接/配和声）：以是否实际写入内容为准
+            if (typeof ans.score === 'number' || Array.isArray(ans.checkResults)) return !ans.answered;
+            // 分析题：调性 + 小节文本
+            return !((ans.key || '').trim() || (ans.measures || []).some(x => (x || '').trim()));
+        }
         return false;
+    }
+
+    // 从题干推导期望的调（连接题首和弦名，如"D大三和弦"→D大调；显式"X大调"优先）→ HW_KEY_OPTIONS 下标
+    function quizDeriveKeyIndex(text) {
+        if (!text || typeof HW_KEY_OPTIONS === 'undefined') return -1;
+        const accOf = s => (s === '#' || s === '♯') ? '♯' : ((s === 'b' || s === '♭') ? '♭' : '');
+        let m = text.match(/([A-Ga-g])([#♯b♭]?)\s*(?:自然|和声|旋律)?\s*(大调|小调)/);
+        if (m) {
+            const idx = HW_KEY_OPTIONS.findIndex(k => k.letter === m[1].toUpperCase() && (k.acc || '') === accOf(m[2]) && k.major === (m[3] === '大调'));
+            if (idx >= 0) return idx;
+        }
+        m = text.match(/([A-Ga-g])([#♯b♭]?)\s*(大|小)?\s*(?:三和弦|七和弦|和弦)/);
+        if (m) {
+            const idx = HW_KEY_OPTIONS.findIndex(k => k.letter === m[1].toUpperCase() && (k.acc || '') === accOf(m[2]) && k.major === (m[3] !== '小'));
+            if (idx >= 0) return idx;
+        }
+        return -1;
+    }
+
+    // 主观题（连接/配和声）评分
+    function quizScoreSubjective(q, ans) {
+        const full = Number(q && q.score) || 0;
+        if (typeof ans === 'number') return Math.max(0, Math.min(ans, full));
+        const data = (ans && typeof ans === 'object') ? ans : {};
+        const keyIndex = (typeof data.keyIndex === 'number') ? data.keyIndex : -1;
+        const results = (Array.isArray(data.checkResults) ? data.checkResults : []).filter(Boolean);
+        if (!results.length) return 0;
+
+        if (q.type === 'link') {
+            // 连接题：调选择 2 分 + 其他声部音（A/T/B）每音 1 分 + 和弦标记每标记 1 分
+            // 和弦数量固定：10 分 = 调 2 + 每和弦(音 3 + 标记 1) × 2，故 N = (总分-2)/4；多余标记不参与计分
+            const chordN = Math.max(1, Math.round((full - 2) / 4));
+            const chords = results.slice().sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0))).slice(0, chordN);
+            const expectedKey = quizDeriveKeyIndex(q.text);
+            let score = 0;
+            if (expectedKey >= 0) { if (keyIndex === expectedKey) score += 2; } else { score += 2; }
+            chords.forEach(r => {
+                const errors = r.errors || [];
+                if (errors.indexOf('该拍位四声部不完整') >= 0 || errors.indexOf('无法识别为和弦') >= 0) return;
+                const labelOk = errors.indexOf('标记与和弦不符') < 0;
+                if (labelOk) score += 1;                    // 和弦标记 1 分
+                const noteRaw = Math.max(0, (Number(r.score) || 0) - (labelOk ? 1 : 0));
+                score += Math.min(3, noteRaw);              // 其他声部音（A/T/B）每音 1 分，共 3 分
+            });
+            return Math.min(full, Math.round(score * 10) / 10);
+        }
+
+        // 配和声：调 2 分，其余按和弦数量均分
+        // 优先使用老师录入的「参考答案调性」，没有则尝试从题干推导
+        const expectedKey = (typeof q.answerKey === 'number' && q.answerKey >= 0) ? q.answerKey : quizDeriveKeyIndex(q.text);
+        const hasKeyCheck = expectedKey >= 0;
+        const keyPoints = hasKeyCheck ? 2 : 0;
+        const restTotal = full - keyPoints;
+        const perChord = restTotal / results.length;
+        let score = (hasKeyCheck && keyIndex === expectedKey) ? keyPoints : 0;
+        results.forEach(r => {
+            let ratio = 0;
+            if (r.ok) ratio = 1;
+            else if (typeof r.score === 'number') ratio = Math.max(0, Math.min(1, r.score / 5));
+            score += perChord * ratio;
+        });
+        return Math.min(full, Math.round(score * 10) / 10);
     }
 
     function quizPrev() { if (session && session.index > 0) { session.index--; quizRenderQuestion(); } }
@@ -691,7 +835,7 @@ const Quiz = (function () {
                     const idx = session.questions.indexOf(q);
                     const ans = session.answers[q.id];
                     let status;
-                    if (q.type === 'link' || q.type === 'harmonize') status = (typeof ans === 'number') ? (ans + ' 分') : '未答';
+                    if (q.type === 'link' || q.type === 'harmonize') { const sc = quizSubjScore(ans); status = (sc != null) ? (sc + ' 分') : '未答'; }
                     else if (q.type === 'analysis') status = quizIsEmpty(ans) ? '未答' : '已答';
                     else status = (ans === undefined || ans === '') ? '未答' : '已答';
                     const empty = quizIsEmpty(ans);
@@ -742,15 +886,16 @@ const Quiz = (function () {
                 isCorrect = (ans === q.answer);
                 got = isCorrect ? q.score : 0;
             } else if (q.type === 'link' || q.type === 'harmonize') {
-                got = (typeof ans === 'number') ? Math.max(0, Math.min(ans, q.score)) : 0;
+                got = quizScoreSubjective(q, ans);
                 isCorrect = got >= q.score * 0.6; // 主观题 ≥60% 记为达标
             } else if (q.type === 'analysis') {
                 const stu = (ans && typeof ans === 'object') ? ans : { key: '', measures: ['', '', '', ''] };
                 const std = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
 
-                // 5 框均分：调性 1 框 + 小节1~4 各 1 框，每框 = q.score / 5
+                // 分析题：每空 3 分（调性 1 空 + 小节1~4 各 1 空，共 5 空），小节内按和弦数均摊
                 const boxScore = q.score / 5;
-                let got = 0, full = 0;
+                let full = 0;
+                got = 0; // 复用外层 got，避免被遮蔽导致最终计分丢失
 
                 // 调性框
                 if (std.key && std.key.trim()) {
