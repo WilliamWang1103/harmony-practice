@@ -608,16 +608,23 @@
         <div class="quiz-edit-box chapter-edit-box">
             <div class="quiz-edit-title" id="chapter-edit-title">✏️ 编辑教学内容</div>
             <p class="chapter-edit-hint">
-                可直接修改文字，或插入图片 / MusicXML 谱例（自动渲染成五线谱）。<br>
+                可直接修改文字、插入图片 / MusicXML 谱例；「和声分析」「课后习题」也能逐个添加。<br>
                 保存后<b>本机立即生效</b>；点「⬇ 导出 chapter-data.js」并用它覆盖项目根目录同名文件、提交推送后，学生端才会同步。
             </p>
-            <div class="chapter-edit-toolbar">
+            <div class="ce-tabs">
+                <button type="button" class="ce-tab active" data-ce-tab="teaching">📖 教学内容</button>
+                <button type="button" class="ce-tab" data-ce-tab="analysis">🔍 和声分析</button>
+                <button type="button" class="ce-tab" data-ce-tab="exercises">✍️ 课后习题</button>
+            </div>
+            <div class="chapter-edit-toolbar" id="chapter-edit-teaching-toolbar">
                 <button type="button" class="btn btn-small" data-add="heading">＋ 小标题</button>
                 <button type="button" class="btn btn-small" data-add="text">＋ 文字段落</button>
                 <button type="button" class="btn btn-small" data-add="image">＋ 图片</button>
                 <button type="button" class="btn btn-small" data-add="musicxml">＋ MusicXML 谱例</button>
             </div>
             <div id="chapter-edit-blocks" class="chapter-edit-blocks"></div>
+            <div id="chapter-edit-analysis" class="chapter-edit-blocks" style="display:none;"></div>
+            <div id="chapter-edit-exercises" class="chapter-edit-blocks" style="display:none;"></div>
             <div class="quiz-edit-actions chapter-edit-actions">
                 <button type="button" class="btn" id="chapter-edit-export">⬇ 导出 chapter-data.js</button>
                 <button type="button" class="btn warning" id="chapter-edit-reset">恢复默认</button>
