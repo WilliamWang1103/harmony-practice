@@ -5,8 +5,12 @@
     box-sizing: border-box;
 }
 
+/* 尺寸变量：手机 / 平板 / 桌面宽屏三档由下方媒体查询覆盖 */
 :root {
     --app-max-width: 450px;
+    --app-radius: 44px;
+    --app-height: 95vh;
+    --app-max-height: 850px;
 }
 
 html {
@@ -43,11 +47,11 @@ body {
 .app-wrapper {
     width: 100%;
     max-width: var(--app-max-width);
-    height: 95vh;
-    max-height: 850px;
+    height: var(--app-height);
+    max-height: var(--app-max-height);
     background: #f5f5fa;
     backdrop-filter: blur(2px);
-    border-radius: 44px;
+    border-radius: var(--app-radius);
     box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.3);
     overflow: hidden;
     overflow-x: hidden;
@@ -62,6 +66,19 @@ body {
 /* 手机端禁用 zoom：部分移动浏览器（尤其 iOS Safari）对 zoom 支持不完整，
    会导致点击命中/输入框聚焦异常 */
 @media (max-width: 480px) {
+    .app-wrapper {
+        zoom: 1;
+    }
+}
+/* 平板 / 中等宽度窗口（481px 起）：解除 450px 锁宽与 0.85 缩放 */
+@media (min-width: 481px) {
+    :root {
+        --app-max-width: 660px;
+        --app-radius: 32px;
+        --app-height: 92vh;
+        --app-max-height: 1000px;
+    }
+
     .app-wrapper {
         zoom: 1;
     }
@@ -1889,3 +1906,159 @@ body {
 .quiz-compose-total { text-align: center; font-size: 0.95rem; margin: 10px 0; }
 .quiz-compose-total b { font-size: 1.1rem; }
 .quiz-compose-target { color: #999; font-size: 0.78rem; }
+
+/* ==================== 宽屏 / 桌面（课堂投屏）适配 ==================== */
+/* 设计目标：教师用电脑 + 投影讲课时，五线谱能真正铺开。
+   规则：手机（≤480px）保持原样；481px 起解除缩放；
+   ≥1024px 自动切宽屏桌面布局（无需手动切换），核心场景是「五线谱编辑器 + 钢琴」。 */
+@media (min-width: 1024px) {
+    :root {
+        --app-max-width: 1180px;
+        --app-radius: 0;
+        --app-height: 100vh;
+        --app-max-height: none;
+    }
+
+    .app-wrapper {
+        border-left: none;
+        border-right: none;
+    }
+
+    .container {
+        padding: 0 18px 12px;
+    }
+
+    .exercise-page {
+        padding: 18px;
+    }
+
+    /* 首页：内容居中留白，避免宽屏下被拉散 */
+    .home-page {
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 20px;
+    }
+
+    .home-header h1 {
+        font-size: 1.75rem;
+    }
+
+    /* 学生信息：两列排布 */
+    .user-info-card {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px 16px;
+    }
+
+    .user-info-card h3,
+    .user-info-card .save-status {
+        grid-column: 1 / -1;
+    }
+
+    .user-info-card .form-group {
+        margin-bottom: 0;
+    }
+
+    .user-info-card .btn.save {
+        grid-column: 1 / -1;
+        justify-self: center;
+        width: min(320px, 100%);
+    }
+
+    /* 学习进度概览 / 关卡列表 */
+    .zs-stats-grid {
+        grid-template-columns: repeat(4, 1fr);
+    }
+
+    .zs-course-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* 题库作答：选项、答题卡、解析都利用横向空间 */
+    .quiz-question-card,
+    .quiz-meta,
+    .quiz-hint {
+        max-width: 960px;
+        margin-left: auto;
+        margin-right: auto;
+    }
+
+    .quiz-options {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .quiz-judge-options {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .quiz-sheet-group-items {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* 弹窗放宽，教师录入题目、分析谱例时更从容 */
+    .quiz-edit-box {
+        max-width: 760px;
+    }
+
+    .analysis-modal-box {
+        width: min(1080px, 92vw);
+    }
+
+    /* 五线谱编辑区：给足高度，谱面更接近纸质作业观感 */
+    .hw-score {
+        min-height: 260px;
+    }
+
+    /* 钢琴面板固定在大屏中央与应用同宽，不再横跨整个显示器 */
+    .piano-scroll-wrapper {
+        left: 50%;
+        right: auto;
+        width: min(var(--app-max-width), 100vw);
+        transform: translateX(-50%);
+        border-radius: 18px 18px 0 0;
+        box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.3);
+        /* 桌面端显示细滚动条，提示钢琴可左右滚动 */
+        scrollbar-width: thin;
+    }
+
+    .piano-scroll-wrapper.piano-hidden {
+        transform: translate(-50%, 100%);
+    }
+
+    .piano-scroll-wrapper::-webkit-scrollbar {
+        height: 8px;
+        display: block;
+    }
+
+    .piano-scroll-wrapper::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.4);
+        border-radius: 4px;
+    }
+
+    /* 琴键略微放大，投影时更清晰（黑键位置由 JS 按实际键宽重算） */
+    .white-key {
+        width: 48px;
+        height: 230px;
+    }
+
+    .black-key {
+        width: 32px;
+        height: 145px;
+        top: 30px;
+    }
+
+    /* 「钢琴」开关按钮对齐应用右边缘，而不是显示器最右边 */
+    .piano-toggle-btn {
+        right: calc((100vw - min(100vw, var(--app-max-width))) / 2 + 16px);
+    }
+}
+
+/* 超宽屏（≥1600px，常见 1920 投影）：进一步放宽应用 */
+@media (min-width: 1600px) {
+    :root {
+        --app-max-width: 1400px;
+    }
+}

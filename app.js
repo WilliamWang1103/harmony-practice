@@ -208,7 +208,7 @@ function renderTriadScore(container, notes, duration) {
     const dur = duration || 'w';
     const beats = durToBeats(dur);
     container.innerHTML = '';
-    const w = Math.max(container.clientWidth - 12, 180);
+    const w = Math.min(Math.max(container.clientWidth - 12, 180), 760);
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(w, 150);
     const ctx = renderer.getContext();
@@ -1572,7 +1572,8 @@ function renderTriadBuildStaff() {
     const pc = document.getElementById('practice-content');
     const savedScrollTop = pc ? pc.scrollTop : 0;
     container.innerHTML = '';
-    const w = Math.max(container.clientWidth - 12, 200);
+    // 宽屏上限 1000px，避免单和弦谱表被拉得过长
+    const w = Math.min(Math.max(container.clientWidth - 12, 200), 1000);
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(w, 200);
     const ctx = renderer.getContext();
@@ -1915,7 +1916,7 @@ function renderUpperPracticeStaff() {
     const pc = document.getElementById('practice-content');
     const savedScrollTop = pc ? pc.scrollTop : 0;
     container.innerHTML = '';
-    const w = Math.max(container.clientWidth - 12, 200);
+    const w = Math.min(Math.max(container.clientWidth - 12, 200), 1000);
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(w, 200);
     const ctx = renderer.getContext();
@@ -1943,7 +1944,7 @@ function renderFourPartPracticeStaff() {
     const pc = document.getElementById('practice-content');
     const savedScrollTop = pc ? pc.scrollTop : 0;
     container.innerHTML = '';
-    const w = Math.max(container.clientWidth - 12, 200);
+    const w = Math.min(Math.max(container.clientWidth - 12, 200), 1000);
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(w, 250);
     const ctx = renderer.getContext();
@@ -2492,6 +2493,9 @@ function buildNewPiano() {
             }
         });
 
+        // 记录当前白键宽度：窗口跨断点缩放时黑键绝对定位需要按新布局重算
+        lastPianoKeyWidth = whiteKeyList.length ? whiteKeyList[0].offsetWidth : 0;
+
         requestAnimationFrame(() => centerPianoOnNote('F4'));
     }, 20);
 }
@@ -2624,6 +2628,17 @@ function initSlidePlay() {
         }
     });
     window.addEventListener('mouseup', () => { mouseDown = false; lastNote = null; });
+    // 桌面宽屏：鼠标滚轮 / 触控板上下滑 = 钢琴左右滚动（手机端不受影响）
+    const pianoWrapper = document.getElementById('pianoScrollWrapper');
+    if (pianoWrapper) {
+        pianoWrapper.addEventListener('wheel', (e) => {
+            if (window.innerWidth < 1024) return;
+            const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (!dx) return;
+            pianoWrapper.scrollLeft += dx;
+            e.preventDefault();
+        }, { passive: false });
+    }
 }
 // 时钟更新
 function updateAllClocks() {
@@ -2635,6 +2650,43 @@ function updateAllClocks() {
     });
 }
 setInterval(updateAllClocks, 1000);
+
+// ==================== 宽屏自适应：窗口尺寸变化后重排 ====================
+let viewportResizeTimer = null;
+let lastPianoKeyWidth = 0;
+// 断点切换会改变琴键宽度，黑键是绝对定位的，必须按新布局重建钢琴
+function rebuildPianoForViewport() {
+    const pianoArea = document.getElementById('pianoKeyboard');
+    if (!pianoArea) return;
+    const firstWhite = pianoArea.querySelector('.white-key');
+    const keyW = firstWhite ? firstWhite.offsetWidth : 0;
+    if (!keyW || keyW === lastPianoKeyWidth) return;
+    lastPianoKeyWidth = keyW;
+    if (window.refreshPianoLayout) window.refreshPianoLayout();
+}
+// 五线谱按新宽度重排（每行小节数、放大比例都随窗口宽度变化）
+function rerenderStaffForViewport() {
+    const hwContent = document.getElementById('homework-content');
+    if (hwContent && hwContent.style.display !== 'none' && hwContent.offsetParent !== null) {
+        hwRender();
+        return;
+    }
+    const pc = document.getElementById('practice-content');
+    if (!pc || pc.offsetParent === null) return;
+    if (appState.currentMode === 'triad-build') renderTriadBuildStaff();
+    else if (appState.currentMode === 'fourpart-upper') renderUpperPracticeStaff();
+    else if (appState.currentMode === 'fourpart-build') renderFourPartPracticeStaff();
+}
+function handleViewportChange(delay) {
+    clearTimeout(viewportResizeTimer);
+    viewportResizeTimer = setTimeout(() => {
+        rebuildPianoForViewport();
+        rerenderStaffForViewport();
+    }, delay);
+}
+window.addEventListener('resize', () => handleViewportChange(220));
+window.addEventListener('orientationchange', () => handleViewportChange(320));
+
 const pageManager = {
     switchToPage(pageId) {
         document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -2742,9 +2794,25 @@ function hwSpellFrom(midi, letter, acc) { const base = HW_SEMIS[letter]; const o
 function hwEnharmonicCandidates(midi) { const pc = ((midi % 12) + 12) % 12; const out = []; HW_LETTERS.forEach(letter => { const base = HW_SEMIS[letter]; let diff = pc - base; diff = ((diff % 12) + 12) % 12; if (diff > 6) diff -= 12; if (Math.abs(diff) <= 2) out.push({ letter, acc: diff }); }); const seen = new Set(); const uniq = out.filter(o => { const k = o.letter + ':' + o.acc; if (seen.has(k)) return false; seen.add(k); return true; }); uniq.sort((a, b) => { const rank = x => (x.acc > 0 ? 0 : (x.acc === 0 ? 1 : 2)); if (rank(a) !== rank(b)) return rank(a) - rank(b); return a.acc - b.acc; }); return uniq; }
 function hwKeySignatureAccidentals() { const k = HW_KEY_OPTIONS[hwState.keyIndex]; const map = {}; const sharps = ['f', 'c', 'g', 'd', 'a', 'e', 'b']; const flats = ['b', 'e', 'a', 'd', 'g', 'c', 'f']; const sigCount = ['C', 'G', 'D', 'A', 'E', 'B', 'F#'].indexOf(k.spec); const flatCount = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'].indexOf(k.spec); if (sigCount >= 0) for (let i = 0; i < sigCount; i++) map[sharps[i]] = 1; if (flatCount >= 0) for (let i = 0; i <= flatCount; i++) map[flats[i]] = -1; return map; }
 function hwSpellDefault(midi) { const cands = hwEnharmonicCandidates(midi); if (!cands.length) return hwSpellFrom(midi, 'c', 0).pitch; const keyAcc = hwKeySignatureAccidentals(); for (const c of cands) if ((keyAcc[c.letter] || 0) === c.acc) return hwSpellFrom(midi, c.letter, c.acc).pitch; const c0 = cands[0]; return hwSpellFrom(midi, c0.letter, c0.acc).pitch; }
-function hwComputeSystems() {
+// ==================== 宽屏自适应（课堂投屏） ====================
+// 大屏上把谱面整体等比放大约 1.15~1.25 倍，教师投影讲解时更清晰；
+// 点击坐标由 hwSvgPoint 依据实际渲染尺寸自动换算，不用改动定位逻辑。
+function hwScoreLayoutScale() {
+    const w = window.innerWidth || document.documentElement.clientWidth || 0;
+    if (w >= 1600) return 1.25;
+    if (w >= 1280) return 1.15;
+    return 1;
+}
+// 每行小节数：手机仍为 4 小节；宽屏按可用宽度增加到 6~8 小节
+function hwMeasuresPerSystem(usableWidth) {
+    if (!usableWidth || usableWidth <= 0) return 4;
+    const per = Math.round(usableWidth / 140);
+    return Math.max(4, Math.min(8, per));
+}
+function hwComputeSystems(perSystem) {
+    const per = Math.max(1, Math.round(perSystem) || 4);
     const n = hwState.measures.length; const systems = []; let start = 0;
-    for (let i = 0; i < n - 1; i++) { if ((i + 1) % 4 === 0 || hwState.manualBreaks.has(i)) { systems.push({ start: start, end: i }); start = i + 1; } }
+    for (let i = 0; i < n - 1; i++) { if ((i + 1) % per === 0 || hwState.manualBreaks.has(i)) { systems.push({ start: start, end: i }); start = i + 1; } }
     systems.push({ start: start, end: n - 1 });
     return systems;
 }
@@ -2766,8 +2834,10 @@ function hwRender() {
     const gridCount = beats * 4;
     const keyOpt = HW_KEY_OPTIONS[hwState.keyIndex];
     const keySpec = keyOpt.spec;
-    const systems = hwComputeSystems();
-    const width = Math.max(container.clientWidth - 12, 340);
+    // 宽屏：逻辑宽度按放大比例缩小（渲染后再撑满容器），每行小节数随可用宽度增加
+    const layoutScale = hwScoreLayoutScale();
+    const width = Math.max((container.clientWidth - 12) / layoutScale, 340);
+    const systems = hwComputeSystems(hwMeasuresPerSystem(width - HW_STAVE_X - 110));
     const height = systems.length * HW_SYSTEM_HEIGHT + 50;
     const clefOffset = 72;
     const availW = width - HW_STAVE_X - 30;
@@ -2896,6 +2966,14 @@ function hwRender() {
     beamsToDraw.forEach(b => b.setContext(ctx).draw());
 
     hwState.ui.svg = container.querySelector('svg');
+    // 大屏等比放大：给 SVG 补 viewBox 并撑满容器宽度，谱面整体变大；
+    // hwSvgPoint 会用 rect.width / baseVal.width 自动换算点击坐标
+    if (hwState.ui.svg && layoutScale > 1 && effWidth <= width + 1) {
+        hwState.ui.svg.setAttribute('viewBox', '0 0 ' + effWidth + ' ' + height);
+        hwState.ui.svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        hwState.ui.svg.style.width = '100%';
+        hwState.ui.svg.style.height = 'auto';
+    }
     hwState.ui.noteObjs = noteObjs;
     hwDrawCaret();
     hwDrawKeyLabel();
@@ -4025,6 +4103,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 pianoWrapper.classList.remove('piano-hidden');
                 pianoToggleBtn.textContent = '收起';
                 if (learnExercisePage) learnExercisePage.classList.add('piano-open');
+                // 展开后把谱面滚到钢琴上方，避免五线谱被钢琴面板遮挡（宽屏/手机一致）
+                setTimeout(() => { if (typeof hwScrollScoreIntoView === 'function') hwScrollScoreIntoView(); }, 320);
             } else {
                 pianoWrapper.classList.add('piano-hidden');
                 pianoToggleBtn.textContent = '钢琴';
