@@ -450,6 +450,127 @@ const Quiz = (function () {
             + keyNote);
     }
 
+    // ==================== 批量贴谱例 ====================
+    let batchFiles = [];       // [{ name, xml, parsed, error, targetId }]
+    function chapterBankQuestions() {
+        return bank.filter(q => Number(q.chapter) === Number(manageChapter));
+    }
+    function needsScoreType(t) { return t === 'link' || t === 'analysis' || t === 'harmonize'; }
+    // 从文件名提取题号：3.musicxml / 第3题.musicxml / 03_xxx.musicxml
+    function fileNumberFromName(name) {
+        const s = String(name || '');
+        let m = s.match(/第\s*(\d+)\s*题/);
+        if (m) return parseInt(m[1], 10);
+        m = s.match(/(\d+)/);
+        return m ? parseInt(m[1], 10) : null;
+    }
+    function openBatchScoreModal() {
+        batchFiles = [];
+        const modal = $('bank-batch-modal');
+        if (!modal) return;
+        if ($('bank-batch-mode')) $('bank-batch-mode').value = 'number';
+        renderBatchList();
+        modal.style.display = 'flex';
+    }
+    function closeBatchScoreModal() {
+        const m = $('bank-batch-modal');
+        if (m) m.style.display = 'none';
+        batchFiles = [];
+    }
+    async function addBatchFiles(fileList) {
+        const arr = Array.from(fileList || []);
+        for (const f of arr) {
+            try {
+                const xml = await readMusicXmlFile(f);
+                const parsed = quizParseXml(xml);
+                if (!parsed.measures.length) throw new Error('未解析到小节');
+                batchFiles.push({ name: f.name, xml: xml, parsed: parsed, targetId: '' });
+            } catch (e) {
+                batchFiles.push({ name: f.name, error: (e && e.message) ? e.message : String(e), targetId: '' });
+            }
+        }
+        autoMatchBatch();
+    }
+    function autoMatchBatch() {
+        const mode = $('bank-batch-mode') ? $('bank-batch-mode').value : 'number';
+        const qs = chapterBankQuestions();
+        const eligible = qs.filter(q => needsScoreType(q.type));
+        const pool = eligible.length ? eligible : qs;
+        batchFiles.forEach(b => { b.targetId = ''; });
+        if (mode === 'order') {
+            let i = 0;
+            batchFiles.forEach(b => {
+                if (!b.parsed) return;
+                if (i < pool.length) b.targetId = pool[i++].id;
+            });
+        } else {
+            batchFiles.forEach(b => {
+                if (!b.parsed) return;
+                const n = fileNumberFromName(b.name);
+                if (n && pool[n - 1]) b.targetId = pool[n - 1].id;
+            });
+        }
+        renderBatchList();
+    }
+    function renderBatchList() {
+        const wrap = $('bank-batch-list');
+        if (!wrap) return;
+        const qs = chapterBankQuestions();
+        const opts = qs.map((q, i) => `<option value="${q.id}">第 ${i + 1} 题 · ${TYPES[q.type] || q.type} · ${escapeHtml((q.text || '').slice(0, 16))}</option>`).join('');
+        if (!batchFiles.length) {
+            wrap.innerHTML = '<div class="ce-readonly">还没有选择文件。点上方「选择 MusicXML 文件（可多选）」。</div>';
+            if ($('bank-batch-count')) $('bank-batch-count').textContent = '';
+            return;
+        }
+        wrap.innerHTML = batchFiles.map((b, i) => {
+            const info = b.parsed
+                ? ('调：' + escapeHtml(quizKeyLabel(b.parsed.keyIndex) || '未识别') + ' · ' + escapeHtml(b.parsed.timeSig) + ' · ' + b.parsed.measures.length + ' 小节')
+                : ('❌ ' + escapeHtml(b.error || '解析失败'));
+            return `<div class="ce-block" data-batch-idx="${i}">
+                <div class="ce-block-head"><span class="ce-type">${escapeHtml(b.name)}</span><span class="ce-spacer"></span>${b.targetId ? '<span class="ce-xml-status" style="margin:0;">已匹配</span>' : '<span class="ce-xml-status error" style="margin:0;">未匹配</span>'}</div>
+                <div class="ce-subhint">${info}</div>
+                <select class="ce-input" data-batch-select="${i}" ${b.parsed ? '' : 'disabled'}>
+                    <option value="">（不绑定）</option>
+                    ${opts}
+                </select>
+            </div>`;
+        }).join('');
+        wrap.querySelectorAll('select[data-batch-select]').forEach(sel => {
+            const i = parseInt(sel.dataset.batchSelect, 10);
+            if (batchFiles[i] && batchFiles[i].targetId) sel.value = batchFiles[i].targetId;
+            sel.addEventListener('change', () => {
+                if (batchFiles[i]) batchFiles[i].targetId = sel.value;
+                renderBatchList();
+            });
+        });
+        const ready = batchFiles.filter(b => b.parsed && b.targetId).length;
+        if ($('bank-batch-count')) $('bank-batch-count').textContent = '共 ' + batchFiles.length + ' 个文件，已匹配 ' + ready + ' 个';
+    }
+    function applyBatchScores() {
+        const rows = batchFiles.filter(b => b.parsed && b.targetId);
+        if (!rows.length) { alert('还没有可应用的匹配'); return; }
+        let applied = 0;
+        rows.forEach(b => {
+            const q = bank.find(x => x.id === b.targetId);
+            if (!q) return;
+            q.musicxml = b.xml;
+            q.musicxmlName = b.name;
+            q.autoKey = b.parsed.keyIndex;
+            if (q.type === 'analysis') {
+                const std = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
+                if (!(std.key || '').trim()) std.key = quizKeyLabel(b.parsed.keyIndex);
+                q.answer = std;
+            } else if (q.type === 'harmonize') {
+                q.answerKey = b.parsed.keyIndex;
+            }
+            applied++;
+        });
+        saveBank();
+        renderQuestionList();
+        closeBatchScoreModal();
+        setHint('✅ 批量贴谱例完成：' + applied + ' 道题已绑定 MusicXML（自动识别调、补齐答案）。别忘了「📤 导出题库文件」提交后学生端才生效。');
+    }
+
     // ==================== 题目编辑 ====================
     function openEditModal(q) {
         editState = q ? { id: q.id, imageDataUrl: q.image || '', judgeAnswer: (q.type === 'judge' ? !!q.answer : true) }
@@ -1448,6 +1569,238 @@ const Quiz = (function () {
         });
     }
 
+    // ==================== 导出 Word（docx，谱例转图片嵌入） ====================
+    function docxEsc(s) {
+        return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function docxParagraph(text) {
+        const lines = String(text == null ? '' : text).split('\n');
+        const runs = lines.map((ln, i) => `<w:r>${i ? '<w:br/>' : ''}<w:t xml:space="preserve">${docxEsc(ln)}</w:t></w:r>`).join('');
+        return `<w:p>${runs}</w:p>`;
+    }
+    function docxHeading(text, level) {
+        const style = level === 1 ? 'Heading1' : 'Heading2';
+        return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t xml:space="preserve">${docxEsc(text)}</w:t></w:r></w:p>`;
+    }
+    function docxImage(relId, id, wPx, hPx) {
+        const MAX = 5700000;   // ≈ 6.2 英寸，适配 A4 页宽
+        let cx = Math.round((wPx || 600) * 9525);
+        let cy = Math.round((hPx || 200) * 9525);
+        if (cx > MAX) { cy = Math.round(cy * MAX / cx); cx = MAX; }
+        return `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing>`
+            + `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>`
+            + `<wp:docPr id="${id}" name="Picture ${id}"/><a:graphic>`
+            + `<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>`
+            + `<pic:nvPicPr><pic:cNvPr id="${id}" name="image${id}.png"/><pic:cNvPicPr/></pic:nvPicPr>`
+            + `<pic:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+            + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>`
+            + `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>`
+            + `</a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    }
+    const DOCX_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="240" w:after="120"/><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="200" w:after="100"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>
+</w:styles>`;
+
+    // 解析 data URL → { ext, base64 }
+    function parseDataUrl(dataUrl) {
+        const m = /^data:image\/([a-zA-Z0-9.+-]+);base64,(.*)$/.exec(String(dataUrl || ''));
+        if (!m) return null;
+        let ext = m[1].toLowerCase();
+        if (ext === 'jpeg') ext = 'jpg';
+        if (ext === 'svg+xml') return null;   // docx 不直接支持 SVG
+        return { ext: ext, base64: m[2] };
+    }
+    // blocks: [{kind:'h1'|'h2'|'p'|'img', text, dataUrl, w, h}]
+    async function buildDocx(blocks) {
+        const images = [];
+        let body = '';
+        blocks.forEach(b => {
+            if (!b) return;
+            if (b.kind === 'img' && b.dataUrl) {
+                const info = parseDataUrl(b.dataUrl);
+                if (!info) return;
+                const id = images.length + 1;
+                images.push({ id: id, base64: info.base64, ext: info.ext });
+                body += docxImage('rIdImg' + id, 100 + id, b.w, b.h);
+            } else if (b.kind === 'h1') body += docxHeading(b.text, 1);
+            else if (b.kind === 'h2') body += docxHeading(b.text, 2);
+            else body += docxParagraph(b.text);
+        });
+        const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+<w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+        const ct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`;
+        const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
+        const docRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+            + images.map(im => `<Relationship Id="rIdImg${im.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${im.id}.${im.ext}"/>`).join('')
+            + `</Relationships>`;
+        const zip = new JSZip();
+        zip.file('[Content_Types].xml', ct);
+        zip.folder('_rels').file('.rels', rels);
+        const word = zip.folder('word');
+        word.file('document.xml', doc);
+        word.file('styles.xml', DOCX_STYLES);
+        word.folder('_rels').file('document.xml.rels', docRels);
+        const media = word.folder('media');
+        images.forEach(im => media.file('image' + im.id + '.' + im.ext, im.base64, { base64: true }));
+        return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    }
+    function safeFilename(s) {
+        return String(s || '导出').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60);
+    }
+    function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    // SVG → PNG（谱例导出用）
+    function svgToPng(svg, scale) {
+        return new Promise((resolve, reject) => {
+            try {
+                const w = Math.max(1, (svg.width && svg.width.baseVal) ? svg.width.baseVal.value : 800);
+                const h = Math.max(1, (svg.height && svg.height.baseVal) ? svg.height.baseVal.value : 200);
+                const clone = svg.cloneNode(true);
+                clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+                clone.setAttribute('width', w);
+                clone.setAttribute('height', h);
+                const xml = new XMLSerializer().serializeToString(clone);
+                const img = new Image();
+                img.onload = () => {
+                    const s = scale || 2;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.round(w * s);
+                    canvas.height = Math.round(h * s);
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    resolve({ dataUrl: canvas.toDataURL('image/png'), w: w, h: h });
+                };
+                img.onerror = () => reject(new Error('谱例转图片失败'));
+                img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+            } catch (e) { reject(e); }
+        });
+    }
+    // 题目谱例（MusicXML）→ PNG
+    async function scoreToPng(q) {
+        const xml = await quizLoadXml(q);
+        const parsed = quizParseXml(xml);
+        const host = document.createElement('div');
+        host.style.cssText = 'position:fixed;left:-9999px;top:0;width:900px;background:#fff;';
+        document.body.appendChild(host);
+        try {
+            if (typeof renderParsedMusicXml !== 'function') throw new Error('谱例渲染器未就绪');
+            renderParsedMusicXml(host, parsed, { maxWidth: 900, systemH: 190 });
+            const svg = host.querySelector('svg');
+            if (!svg) throw new Error('谱例渲染失败');
+            return await svgToPng(svg, 2);
+        } finally { host.remove(); }
+    }
+    function answerTextOf(q) {
+        if (q.type === 'choice') return '答案：' + (q.answer || '—');
+        if (q.type === 'judge') return '答案：' + (q.answer ? '对' : '错');
+        if (q.type === 'analysis') {
+            const a = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: [] };
+            const ms = (a.measures || []).map((m, i) => m ? ('小节' + (i + 1) + '：' + m) : '').filter(Boolean).join('；');
+            return '参考答案：' + (a.key || '—') + (ms ? '　' + ms : '');
+        }
+        const k = (typeof q.autoKey === 'number' && q.autoKey >= 0) ? quizKeyLabel(q.autoKey) : '';
+        const ak = (typeof q.answerKey === 'number' && q.answerKey >= 0) ? quizKeyLabel(q.answerKey) : '';
+        return '参考答案：' + (ak || k || '见谱例');
+    }
+
+    // 导出本章 Word（.docx）：题干 + 谱例图片 + 选项 + 参考答案
+    async function exportChapterWord() {
+        const qs = chapterBankQuestions();
+        if (!qs.length) { alert('本章暂无题目'); return; }
+        setHint('⏳ 正在生成 Word（谱例会渲染成图片嵌入）…');
+        const blocks = [];
+        blocks.push({ kind: 'h1', text: chapterTitle(manageChapter) + ' · 题库' });
+        const total = Math.round(qs.reduce((s, q) => s + (Number(q.score) || 0), 0) * 10) / 10;
+        blocks.push({ kind: 'p', text: '班级：____________　姓名：____________　学号：__________' });
+        blocks.push({ kind: 'p', text: '共 ' + qs.length + ' 题，总分 ' + total + ' 分。' });
+        const ORDER = ['choice', 'judge', 'link', 'analysis', 'harmonize'];
+        let n = 0;
+        for (const t of ORDER) {
+            const list = qs.filter(q => q.type === t);
+            if (!list.length) continue;
+            blocks.push({ kind: 'h2', text: TYPES[t] });
+            for (const q of list) {
+                n++;
+                blocks.push({ kind: 'p', text: n + '. ' + (q.text || '') + '　（' + q.score + ' 分）' });
+                if (q.musicxml) {
+                    try {
+                        const png = await scoreToPng(q);
+                        blocks.push({ kind: 'img', dataUrl: png.dataUrl, w: png.w, h: png.h });
+                    } catch (e) {
+                        blocks.push({ kind: 'p', text: '［谱例渲染失败：' + (e.message || e) + '］' });
+                    }
+                } else if (q.image) {
+                    blocks.push({ kind: 'img', dataUrl: q.image, w: 620, h: 240 });
+                }
+                if (q.type === 'choice') blocks.push({ kind: 'p', text: (q.options || []).map(o => o.label + '. ' + o.text).join('　') });
+                else if (q.type === 'judge') blocks.push({ kind: 'p', text: '（　）对　　（　）错' });
+                else if (q.type === 'analysis') blocks.push({ kind: 'p', text: '调式调性：______________　　和弦标记：______________________' });
+                else blocks.push({ kind: 'p', text: '（在五线谱上作答）' });
+            }
+        }
+        blocks.push({ kind: 'h1', text: '参考答案' });
+        n = 0;
+        for (const t of ORDER) {
+            const list = qs.filter(q => q.type === t);
+            if (!list.length) continue;
+            blocks.push({ kind: 'h2', text: TYPES[t] });
+            for (const q of list) {
+                n++;
+                blocks.push({ kind: 'p', text: n + '. ' + answerTextOf(q) });
+                if (q.answerImage) blocks.push({ kind: 'img', dataUrl: q.answerImage, w: 620, h: 240 });
+            }
+        }
+        try {
+            const blob = await buildDocx(blocks);
+            downloadBlob(blob, safeFilename(chapterTitle(manageChapter) + '_题库') + '.docx');
+            setHint('✅ 已导出 Word（' + qs.length + ' 题，谱例已转成图片嵌入）。可直接打印或分发。');
+        } catch (e) {
+            setHint('❌ 导出失败：' + escapeHtml(e.message || String(e)));
+        }
+    }
+    // 导出本章 MusicXML（zip）：可用 Sibelius / MuseScore 打开继续编辑
+    async function exportChapterMusicXml() {
+        const qs = chapterBankQuestions().filter(q => q.musicxml);
+        if (!qs.length) { alert('本章还没有 MusicXML 谱例'); return; }
+        setHint('⏳ 正在打包 MusicXML…');
+        try {
+            const zip = new JSZip();
+            let n = 0;
+            for (const q of qs) {
+                n++;
+                const xml = await quizLoadXml(q);
+                zip.file('musicxml/' + String(n).padStart(2, '0') + '_' + safeFilename((q.text || '题').slice(0, 14)) + '.musicxml', xml);
+            }
+            zip.file('说明.txt', '本压缩包为「' + chapterTitle(manageChapter) + '」的 MusicXML 谱例。\n'
+                + '文件名前的数字为题号（与导出的 Word 一致）。\n'
+                + '可用 Sibelius / MuseScore / Finale 打开，继续编辑或重新排版。\n');
+            const blob = await zip.generateAsync({ type: 'blob' });
+            downloadBlob(blob, safeFilename(chapterTitle(manageChapter) + '_MusicXML') + '.zip');
+            setHint('✅ 已导出 ' + qs.length + ' 个 MusicXML（zip，可用打谱软件打开）。');
+        } catch (e) {
+            setHint('❌ 导出失败：' + escapeHtml(e.message || String(e)));
+        }
+    }
+
     // ==================== 事件绑定 ====================
     function bindEvents() {
         // 首页入口
@@ -1469,6 +1822,20 @@ const Quiz = (function () {
         $('bank-add-question-btn')?.addEventListener('click', () => openEditModal(null));
         $('bank-auto-score-btn')?.addEventListener('click', autoScoreTo100);
         $('bank-export-file-btn')?.addEventListener('click', exportBankFile);
+        // 批量贴谱例 / 导出 Word / 导出 MusicXML
+        $('bank-batch-score-btn')?.addEventListener('click', openBatchScoreModal);
+        $('bank-batch-pick')?.addEventListener('click', () => { const f = $('bank-batch-file'); if (f) f.click(); });
+        $('bank-batch-file')?.addEventListener('change', async e => {
+            // 先取出文件数组再清空 input（清空会让 FileList 变空）
+            const arr = Array.from(e.target.files || []);
+            e.target.value = '';
+            if (arr.length) await addBatchFiles(arr);
+        });
+        $('bank-batch-mode')?.addEventListener('change', autoMatchBatch);
+        $('bank-batch-cancel')?.addEventListener('click', closeBatchScoreModal);
+        $('bank-batch-apply')?.addEventListener('click', applyBatchScores);
+        $('bank-export-word-btn')?.addEventListener('click', exportChapterWord);
+        $('bank-export-xml-btn')?.addEventListener('click', exportChapterMusicXml);
         $('bank-question-list')?.addEventListener('click', e => {
             const btn = e.target.closest('button[data-act]');
             const item = e.target.closest('.bank-item');

@@ -388,6 +388,11 @@
                     <button id="bank-add-question-btn" class="btn success">＋ 新增题目</button>
                     <button id="bank-export-file-btn" class="btn">📤 导出题库文件</button>
                 </div>
+                <div class="bank-toolbar bank-toolbar-extra">
+                    <button id="bank-batch-score-btn" class="btn">🎼 批量贴谱例</button>
+                    <button id="bank-export-word-btn" class="btn">📄 导出本章 Word</button>
+                    <button id="bank-export-xml-btn" class="btn">🎼 导出 MusicXML</button>
+                </div>
                 <div id="bank-score-bar" class="bank-score-bar">
                     <span>本章总分：<b id="bank-total-score">0</b> 分 <span class="bank-score-target">（目标 100）</span></span>
                     <button id="bank-auto-score-btn" class="btn btn-small">自动按 100 分调整</button>
@@ -604,6 +609,35 @@
             </div>
         </div>
     </div>
+
+    <!-- 批量贴谱例（题库） -->
+    <div id="bank-batch-modal" class="quiz-edit-modal" style="display:none;">
+        <div class="quiz-edit-box">
+            <div class="quiz-edit-title">🎼 批量贴谱例</div>
+            <p class="chapter-edit-hint">
+                一次选多个 MusicXML，自动匹配到本章题目。<br>
+                默认按<strong>文件名里的题号</strong>匹配（如 <code>3.musicxml</code>、<code>第3题.musicxml</code>），
+                匹配错的可在下面下拉框手动改；确认后一次性写入题库。
+            </p>
+            <div class="quiz-edit-row">
+                <label>匹配方式</label>
+                <select id="bank-batch-mode" class="form-input">
+                    <option value="number">按文件名题号（推荐）</option>
+                    <option value="order">按顺序（依次贴给需要谱例的题）</option>
+                </select>
+            </div>
+            <div class="chapter-edit-toolbar">
+                <button type="button" class="btn btn-small" id="bank-batch-pick">选择 MusicXML 文件（可多选）</button>
+                <span id="bank-batch-count" class="ce-subhint"></span>
+            </div>
+            <div id="bank-batch-list" class="chapter-edit-blocks"></div>
+            <div class="quiz-edit-actions">
+                <button type="button" class="btn" id="bank-batch-cancel">取消</button>
+                <button type="button" class="btn primary" id="bank-batch-apply">应用到题库</button>
+            </div>
+        </div>
+    </div>
+    <input type="file" id="bank-batch-file" accept=".xml,.musicxml,.mxl" multiple style="display:none;">
 
     <!-- 教学内容编辑弹窗（仅任课教师） -->
     <div id="chapter-edit-modal" class="quiz-edit-modal" style="display:none;">
