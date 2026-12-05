@@ -1740,6 +1740,10 @@ body {
 .bank-item-img { max-width: 100%; border-radius: 8px; border: 1px solid #eee; margin: 6px 0; display: block; }
 .bank-item-opt { font-size: 0.8rem; color: #555; margin: 4px 0; }
 .bank-item-ans { font-size: 0.8rem; color: #2e7d32; font-weight: 600; margin: 4px 0; }
+/* 谱例状态（MusicXML / 图片 / 缺失） */
+.bank-item-score-info { font-size: 0.78rem; color: #2e7d32; margin: 4px 0; }
+.bank-item-score-info.missing { color: #c62828; font-weight: 600; }
+.quiz-edit-xml-tip { font-size: 11.5px; color: #888; margin: 4px 0 0; line-height: 1.5; }
 .bank-item-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 /* 题目编辑弹窗 */

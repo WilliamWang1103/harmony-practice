@@ -355,6 +355,14 @@ const Quiz = (function () {
                 : q.type === 'judge' ? (q.answer ? '对' : '错')
                 : q.type === 'analysis' ? (q.answer || '（未设置文本答案）')
                 : (q.answerImage ? '主观题（含参考图）' : '主观题（五线谱作答）');
+            // 谱例状态：有 MusicXML / 有图片 / 需要谱例但缺失
+            const needsScore = (q.type === 'link' || q.type === 'analysis' || q.type === 'harmonize');
+            const hasXml = !!q.musicxml;
+            const keyText = (typeof q.autoKey === 'number' && q.autoKey >= 0) ? quizKeyLabel(q.autoKey) : '';
+            const scoreInfo = hasXml
+                ? '🎼 MusicXML 谱例' + (keyText ? '（' + escapeHtml(keyText) + '）' : '') + (q.image ? ' · 另有题目图片（学生端不再显示）' : '')
+                : (q.image ? '🖼 题目图片' : (needsScore ? '⚠ 缺谱例：学生点「去作答」会看不到谱面' : '— 不需要谱例'));
+            const missing = !hasXml && !q.image && needsScore;
             return `<div class="bank-item" data-id="${q.id}">
                 <div class="bank-item-head">
                     <span class="bank-item-type">${typeLabel}</span>
@@ -362,10 +370,11 @@ const Quiz = (function () {
                 </div>
                 <div class="bank-item-text">${escapeHtml(q.text)}</div>
                 ${q.image ? `<img class="bank-item-img" src="${q.image}" alt="题目图片">` : ''}
-                ${q.musicxml ? `<div class="bank-item-opt">🎼 含 MusicXML 谱例${(typeof q.autoKey === 'number' && q.autoKey >= 0) ? '（自动识别调：' + escapeHtml(quizKeyLabel(q.autoKey)) + '）' : ''}</div>` : ''}
+                <div class="bank-item-score-info${missing ? ' missing' : ''}">${scoreInfo}</div>
                 ${q.type === 'choice' ? `<div class="bank-item-opt">选项：${escapeHtml(optText)}</div>` : ''}
                 <div class="bank-item-ans">答案：${escapeHtml(ansText)}</div>
                 <div class="bank-item-actions">
+                    ${needsScore ? `<button class="btn btn-small" data-act="score">${hasXml ? '🎼 换谱例' : '🎼 贴谱例'}</button>` : ''}
                     <button class="btn btn-small" data-act="edit">编辑</button>
                     <button class="btn btn-small warning" data-act="del">删除</button>
                 </div>
@@ -400,6 +409,45 @@ const Quiz = (function () {
         saveBank();
         renderQuestionList();
         setHint('✅ 已按比例调整，本章总分 = 100 分');
+    }
+
+    // ==================== 直接从题库列表给某道题贴/换谱例 ====================
+    let scoreTargetId = null;
+    function pickScoreForQuestion(id) {
+        scoreTargetId = id;
+        const inp = $('bank-score-file');
+        if (inp) { inp.value = ''; inp.click(); }
+    }
+    // 把 MusicXML 绑定到指定题目：存内联文本 + 自动识别调 + 顺手补答案
+    async function attachScoreToQuestion(id, file) {
+        const q = bank.find(b => b.id === id);
+        if (!q) return;
+        if (typeof readMusicXmlFile !== 'function') throw new Error('谱例读取器未就绪');
+        const xml = await readMusicXmlFile(file);
+        const parsed = quizParseXml(xml);
+        if (!parsed.measures.length) throw new Error('没有解析到小节，请确认是 MusicXML 文件');
+        q.musicxml = xml;
+        q.musicxmlName = file.name;
+        q.autoKey = parsed.keyIndex;
+        let keyNote = '';
+        if (q.type === 'analysis') {
+            const std = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
+            if (!(std.key || '').trim()) std.key = quizKeyLabel(parsed.keyIndex);
+            q.answer = std;
+        } else if (q.type === 'harmonize') {
+            // 以谱例识别出的调为准（避免旧的答案调性与新谱例不一致）
+            const oldKey = (typeof q.answerKey === 'number' && q.answerKey >= 0) ? q.answerKey : null;
+            q.answerKey = parsed.keyIndex;
+            if (oldKey !== null && oldKey !== parsed.keyIndex) {
+                keyNote = '<br>💡 参考答案调性已由 ' + escapeHtml(quizKeyLabel(oldKey)) + ' 更新为 ' + escapeHtml(quizKeyLabel(parsed.keyIndex)) + '（以谱例为准）。';
+            }
+        }
+        saveBank();
+        renderQuestionList();
+        setHint('✅ 已绑定谱例：' + escapeHtml((q.text || '').slice(0, 14)) + '… ｜ '
+            + escapeHtml(quizKeyLabel(parsed.keyIndex)) + ' · ' + escapeHtml(parsed.timeSig) + ' · ' + parsed.measures.length + ' 小节'
+            + (q.image ? '<br>💡 原题目图片仍保留（学生端已优先显示五线谱）；想减小题库体积可点「编辑 → 移除图片」。' : '')
+            + keyNote);
     }
 
     // ==================== 题目编辑 ====================
@@ -629,8 +677,9 @@ const Quiz = (function () {
 
         const cur = session.answers[q.id];
         let body = '';
-        if (q.image) body += `<img class="quiz-q-img" src="${q.image}" alt="题目图片">`;
+        // 有 MusicXML 时优先显示五线谱，不再显示题目图片（避免重复）
         if (q.musicxml) body += '<div class="quiz-q-score"></div>';
+        else if (q.image) body += `<img class="quiz-q-img" src="${q.image}" alt="题目图片">`;
         body += `<div class="quiz-q-text">${escapeHtml(q.text)}</div>`;
 
         if (q.type === 'choice') {
@@ -715,7 +764,8 @@ const Quiz = (function () {
         const questionEl = document.getElementById('hw-question');
         if (questionEl) { questionEl.style.display = 'block'; questionEl.innerHTML = '<strong>📝 ' + TYPES[q.type] + '：</strong>' + escapeHtml(q.text); }
         const imgEl = document.getElementById('hw-quiz-img');
-        if (imgEl) { imgEl.style.display = q.image ? 'block' : 'none'; imgEl.innerHTML = q.image ? `<img src="${q.image}" alt="题目图片">` : ''; }
+        const showImg = !!q.image && !q.musicxml;   // 有 MusicXML 时谱例在编辑器里，不再重复显示图片
+        if (imgEl) { imgEl.style.display = showImg ? 'block' : 'none'; imgEl.innerHTML = showImg ? `<img src="${q.image}" alt="题目图片">` : ''; }
 
         hwResetState();
 
@@ -1427,9 +1477,21 @@ const Quiz = (function () {
             if (btn.dataset.act === 'edit') {
                 const q = bank.find(b => b.id === id);
                 if (q) openEditModal(q);
+            } else if (btn.dataset.act === 'score') {
+                pickScoreForQuestion(id);
             } else if (btn.dataset.act === 'del') {
                 if (confirm('确定删除这道题？')) { bank = bank.filter(b => b.id !== id); saveBank(); renderQuestionList(); }
             }
+        });
+        // 列表里「🎼 贴谱例 / 换谱例」：选完文件后绑定到该题
+        $('bank-score-file')?.addEventListener('change', async e => {
+            const f = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (!f || !scoreTargetId) return;
+            const id = scoreTargetId;
+            scoreTargetId = null;
+            try { await attachScoreToQuestion(id, f); }
+            catch (err) { setHint('❌ 谱例读取失败：' + escapeHtml(err && err.message ? err.message : String(err))); }
         });
 
         // 编辑弹窗

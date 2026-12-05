@@ -393,6 +393,7 @@
                     <button id="bank-auto-score-btn" class="btn btn-small">自动按 100 分调整</button>
                 </div>
                 <input type="file" id="bank-file-input" accept=".docx" multiple style="display:none;">
+                <input type="file" id="bank-score-file" accept=".xml,.musicxml,.mxl" style="display:none;">
                 <div id="bank-import-hint" class="bank-hint"></div>
                 <div id="bank-question-list" class="bank-question-list"></div>
             </div>
@@ -537,10 +538,11 @@
                 <div id="quiz-edit-img-preview" class="quiz-edit-img-preview"></div>
             </div>
             <div class="quiz-edit-row">
-                <label>乐谱 MusicXML（可选，替代题目图片；学生端自动渲染五线谱并识别调性）</label>
+                <label>🎼 题目谱例 MusicXML（推荐；学生端自动渲染五线谱并识别调性）</label>
                 <input type="file" id="quiz-edit-xml-file" accept=".xml,.musicxml,.mxl">
                 <div id="quiz-edit-xml-status" class="quiz-edit-xml-status"></div>
                 <div id="quiz-edit-xml-preview" class="quiz-edit-xml-preview"></div>
+                <p class="quiz-edit-xml-tip">有 MusicXML 时学生端优先显示五线谱（图片可不再上传）；配和声题会自动把旋律填进谱面并锁定。</p>
             </div>
             <div class="quiz-edit-row" id="quiz-edit-options-row">
                 <label>选项（每行一个，如：A.选项内容）</label>
