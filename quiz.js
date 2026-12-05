@@ -1614,9 +1614,16 @@ const Quiz = (function () {
         if (ext === 'svg+xml') return null;   // docx 不直接支持 SVG
         return { ext: ext, base64: m[2] };
     }
-    // blocks: [{kind:'h1'|'h2'|'p'|'img', text, dataUrl, w, h}]
+    // 附件（相对路径超链接）：📎 附件：xxx.musicxml
+    function docxHyperlink(relId, text) {
+        return `<w:p><w:r><w:t xml:space="preserve">📎 附件：</w:t></w:r>`
+            + `<w:hyperlink r:id="${relId}"><w:r><w:rPr><w:u w:val="single"/><w:color w:val="0563C1"/></w:rPr>`
+            + `<w:t xml:space="preserve">${docxEsc(text)}</w:t></w:r></w:hyperlink></w:p>`;
+    }
+    // blocks: [{kind:'h1'|'h2'|'p'|'img'|'link', text, dataUrl, w, h, target}]
     async function buildDocx(blocks) {
         const images = [];
+        const links = [];
         let body = '';
         blocks.forEach(b => {
             if (!b) return;
@@ -1626,6 +1633,10 @@ const Quiz = (function () {
                 const id = images.length + 1;
                 images.push({ id: id, base64: info.base64, ext: info.ext });
                 body += docxImage('rIdImg' + id, 100 + id, b.w, b.h);
+            } else if (b.kind === 'link' && b.target) {
+                const id = links.length + 1;
+                links.push({ id: id, target: b.target });
+                body += docxHyperlink('rIdLink' + id, b.text);
             } else if (b.kind === 'h1') body += docxHeading(b.text, 1);
             else if (b.kind === 'h2') body += docxHeading(b.text, 2);
             else body += docxParagraph(b.text);
@@ -1640,6 +1651,7 @@ const Quiz = (function () {
         const docRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
             + images.map(im => `<Relationship Id="rIdImg${im.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${im.id}.${im.ext}"/>`).join('')
+            + links.map(l => `<Relationship Id="rIdLink${l.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${docxEsc(l.target)}" TargetMode="External"/>`).join('')
             + `</Relationships>`;
         const zip = new JSZip();
         zip.file('[Content_Types].xml', ct);
@@ -1722,12 +1734,10 @@ const Quiz = (function () {
         return '参考答案：' + (ak || k || '见谱例');
     }
 
-    // 导出本章 Word（.docx）：题干 + 谱例图片 + 选项 + 参考答案
-    async function exportChapterWord() {
-        const qs = chapterBankQuestions();
-        if (!qs.length) { alert('本章暂无题目'); return; }
-        setHint('⏳ 正在生成 Word（谱例会渲染成图片嵌入）…');
+    // 生成章节 Word 的段落序列；withAttachments=true 时，每题谱例下加「📎 附件」链接行
+    async function buildChapterBlocks(qs, withAttachments) {
         const blocks = [];
+        const music = [];   // [{ n, file, q }]
         blocks.push({ kind: 'h1', text: chapterTitle(manageChapter) + ' · 题库' });
         const total = Math.round(qs.reduce((s, q) => s + (Number(q.score) || 0), 0) * 10) / 10;
         blocks.push({ kind: 'p', text: '班级：____________　姓名：____________　学号：__________' });
@@ -1748,6 +1758,10 @@ const Quiz = (function () {
                     } catch (e) {
                         blocks.push({ kind: 'p', text: '［谱例渲染失败：' + (e.message || e) + '］' });
                     }
+                    const fileName = String(n).padStart(2, '0') + '_' + safeFilename((q.text || '题').slice(0, 14)) + '.musicxml';
+                    const relPath = 'musicxml/' + fileName;
+                    music.push({ n: n, file: relPath, q: q });
+                    if (withAttachments) blocks.push({ kind: 'link', text: fileName, target: relPath });
                 } else if (q.image) {
                     blocks.push({ kind: 'img', dataUrl: q.image, w: 620, h: 240 });
                 }
@@ -1769,10 +1783,51 @@ const Quiz = (function () {
                 if (q.answerImage) blocks.push({ kind: 'img', dataUrl: q.answerImage, w: 620, h: 240 });
             }
         }
+        return { blocks: blocks, music: music };
+    }
+
+    // 导出本章 Word（.docx）：题干 + 谱例图片 + 选项 + 参考答案
+    async function exportChapterWord() {
+        const qs = chapterBankQuestions();
+        if (!qs.length) { alert('本章暂无题目'); return; }
+        setHint('⏳ 正在生成 Word（谱例会渲染成图片嵌入）…');
         try {
-            const blob = await buildDocx(blocks);
+            const built = await buildChapterBlocks(qs, false);
+            const blob = await buildDocx(built.blocks);
             downloadBlob(blob, safeFilename(chapterTitle(manageChapter) + '_题库') + '.docx');
             setHint('✅ 已导出 Word（' + qs.length + ' 题，谱例已转成图片嵌入）。可直接打印或分发。');
+        } catch (e) {
+            setHint('❌ 导出失败：' + escapeHtml(e.message || String(e)));
+        }
+    }
+
+    // 复合导出：一个 zip = Word（可打印）+ 每题 MusicXML（可编辑）+ Word 内可点的相对链接
+    async function exportChapterBundle() {
+        const qs = chapterBankQuestions();
+        if (!qs.length) { alert('本章暂无题目'); return; }
+        setHint('⏳ 正在生成复合包（Word + MusicXML）…');
+        try {
+            const built = await buildChapterBlocks(qs, true);
+            const docxBlob = await buildDocx(built.blocks);
+            const docxName = safeFilename(chapterTitle(manageChapter) + '_题库') + '.docx';
+            const zip = new JSZip();
+            zip.file(docxName, docxBlob);
+            for (const m of built.music) {
+                const xml = await quizLoadXml(m.q);
+                zip.file(m.file, xml);
+            }
+            zip.file('说明.txt',
+                '「' + chapterTitle(manageChapter) + '」题库复合包\n'
+                + '----------------------------------------\n'
+                + '1) ' + docxName + '：Word 正文，谱面是图片，可直接打印或发给同事。\n'
+                + '2) musicxml/ 目录：每道题的 MusicXML 源文件，文件名前的数字与 Word 中的题号一致。\n'
+                + '3) 在 Word 里每题下方的「📎 附件：xx.musicxml」是相对链接：\n'
+                + '   把本压缩包解压后，用 Word 打开 docx，点链接即可用系统默认的打谱软件打开该题谱例。\n'
+                + '4) .musicxml 推荐用 Sibelius / MuseScore / Finale 打开，可继续编辑或重新排版。\n'
+                + '5) 若系统没有关联 .musicxml，右键选择「打开方式」→ 选打谱软件即可。\n');
+            const blob = await zip.generateAsync({ type: 'blob' });
+            downloadBlob(blob, safeFilename(chapterTitle(manageChapter) + '_题库_含MusicXML') + '.zip');
+            setHint('✅ 已生成复合包：Word（可打印）+ ' + built.music.length + ' 个 MusicXML（可编辑）。解压后一起使用。');
         } catch (e) {
             setHint('❌ 导出失败：' + escapeHtml(e.message || String(e)));
         }
@@ -1836,6 +1891,7 @@ const Quiz = (function () {
         $('bank-batch-apply')?.addEventListener('click', applyBatchScores);
         $('bank-export-word-btn')?.addEventListener('click', exportChapterWord);
         $('bank-export-xml-btn')?.addEventListener('click', exportChapterMusicXml);
+        $('bank-export-bundle-btn')?.addEventListener('click', exportChapterBundle);
         $('bank-question-list')?.addEventListener('click', e => {
             const btn = e.target.closest('button[data-act]');
             const item = e.target.closest('.bank-item');
