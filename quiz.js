@@ -11,7 +11,8 @@ const Quiz = (function () {
     let bank = [];            // 题库数组
     let manageChapter = 4;    // 管理页当前章节
     let session = null;       // 答题会话 { chapterId, questions, index, answers, submitted }
-    let editState = null;     // 编辑弹窗状态 { id, imageDataUrl, judgeAnswer }
+    let editState = null;     // 编辑弹窗状态 { id, imageDataUrl, judgeAnswer, xmlText, autoKey }
+    let xmlRenderSeq = 0;     // 学生端谱例异步渲染序号（切题时丢弃过期结果）
 
     // ==================== 工具 ====================
     function escapeHtml(s) {
@@ -361,6 +362,7 @@ const Quiz = (function () {
                 </div>
                 <div class="bank-item-text">${escapeHtml(q.text)}</div>
                 ${q.image ? `<img class="bank-item-img" src="${q.image}" alt="题目图片">` : ''}
+                ${q.musicxml ? `<div class="bank-item-opt">🎼 含 MusicXML 谱例${(typeof q.autoKey === 'number' && q.autoKey >= 0) ? '（自动识别调：' + escapeHtml(quizKeyLabel(q.autoKey)) + '）' : ''}</div>` : ''}
                 ${q.type === 'choice' ? `<div class="bank-item-opt">选项：${escapeHtml(optText)}</div>` : ''}
                 <div class="bank-item-ans">答案：${escapeHtml(ansText)}</div>
                 <div class="bank-item-actions">
@@ -415,6 +417,14 @@ const Quiz = (function () {
             ? `<img src="${editState.imageDataUrl}" alt="预览"><button type="button" class="btn btn-small" id="quiz-edit-img-clear">移除图片</button>`
             : '';
 
+        // MusicXML 谱例（内联文本或仓库路径）
+        editState.xmlText = (q && q.musicxml) || '';
+        editState.autoKey = (q && typeof q.autoKey === 'number') ? q.autoKey : -1;
+        const xmlFileEl = $('quiz-edit-xml-file');
+        if (xmlFileEl) xmlFileEl.value = '';
+        if ($('quiz-edit-xml-status')) { $('quiz-edit-xml-status').innerHTML = ''; $('quiz-edit-xml-status').className = 'quiz-edit-xml-status'; }
+        if ($('quiz-edit-xml-preview')) $('quiz-edit-xml-preview').innerHTML = '';
+
         const ansObj = (q && q.type === 'analysis' && q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
         $('quiz-edit-answer-key').value = ansObj.key || '';
         ['quiz-edit-answer-m1', 'quiz-edit-answer-m2', 'quiz-edit-answer-m3', 'quiz-edit-answer-m4'].forEach((id, i) => {
@@ -426,6 +436,73 @@ const Quiz = (function () {
         if (hkSel) hkSel.value = (q && typeof q.answerKey === 'number' && q.answerKey >= 0) ? q.answerKey : -1;
         renderAnswerOptions(q ? q.answer : '');
         $('quiz-edit-modal').style.display = 'flex';
+        // 弹窗可见后再渲染谱例预览（否则测不到宽度）
+        setTimeout(renderXmlEditStatus, 30);
+    }
+
+    // 编辑弹窗里的 MusicXML 状态 + 预览
+    let xmlStatusSeq = 0;
+    function renderXmlEditStatus() {
+        const statusEl = $('quiz-edit-xml-status');
+        const prevEl = $('quiz-edit-xml-preview');
+        if (!statusEl || !prevEl) return;
+        const src = (editState && editState.xmlText) ? String(editState.xmlText).trim() : '';
+        if (!src) {
+            statusEl.innerHTML = '';
+            statusEl.className = 'quiz-edit-xml-status';
+            prevEl.innerHTML = '';
+            return;
+        }
+        if (src.charAt(0) === '<') { renderXmlPreview(src); return; }
+        // 仓库路径（musicxml/xxx.musicxml）：异步加载后再预览，不把路径改写成内联文本
+        const token = ++xmlStatusSeq;
+        statusEl.className = 'quiz-edit-xml-status';
+        statusEl.textContent = '⏳ 正在加载谱例…';
+        prevEl.innerHTML = '';
+        loadMusicXmlText(src).then(xml => {
+            if (token !== xmlStatusSeq || !editState) return;
+            const parsed = quizParseXml(xml);
+            if (typeof editState.autoKey !== 'number' || editState.autoKey < 0) editState.autoKey = parsed.keyIndex;
+            fillKeyFromXml(parsed);
+            renderXmlPreview(xml);
+        }).catch(err => {
+            if (token !== xmlStatusSeq) return;
+            statusEl.className = 'quiz-edit-xml-status error';
+            statusEl.textContent = '❌ 谱例加载失败：' + (err && err.message ? err.message : '请检查路径');
+        });
+    }
+    function renderXmlPreview(xmlText) {
+        const statusEl = $('quiz-edit-xml-status');
+        const prevEl = $('quiz-edit-xml-preview');
+        if (!statusEl || !prevEl) return;
+        try {
+            const parsed = quizParseXml(xmlText);
+            if (!parsed.measures.length) throw new Error('未解析到小节');
+            statusEl.innerHTML = '✅ 已加载谱例：调 ' + escapeHtml(quizKeyLabel(parsed.keyIndex) || '未识别')
+                + ' · 拍号 ' + escapeHtml(parsed.timeSig) + ' · ' + parsed.measures.length + ' 小节'
+                + ' <button type="button" class="btn btn-small" id="quiz-edit-xml-clear">移除谱例</button>';
+            statusEl.className = 'quiz-edit-xml-status';
+            if (typeof renderParsedMusicXml === 'function') renderParsedMusicXml(prevEl, parsed, { maxWidth: 640, systemH: 180 });
+        } catch (e) {
+            statusEl.className = 'quiz-edit-xml-status error';
+            statusEl.innerHTML = '❌ 谱例解析失败：' + escapeHtml(e && e.message ? e.message : e);
+            prevEl.innerHTML = '';
+        }
+    }
+
+    // 上传 MusicXML 后，把自动识别的调回填到「参考答案调性 / 参考答案调性文本」
+    function fillKeyFromXml(parsed) {
+        if (!parsed || typeof parsed.keyIndex !== 'number' || parsed.keyIndex < 0) return;
+        const label = quizKeyLabel(parsed.keyIndex);
+        const type = $('quiz-edit-type').value;
+        if (type === 'harmonize') {
+            ensureHarmonizeKeyOptions();
+            const sel = $('quiz-edit-answer-harmonize-key');
+            if (sel) sel.value = String(parsed.keyIndex);
+        } else if (type === 'analysis') {
+            const inp = $('quiz-edit-answer-key');
+            if (inp && (!inp.value || !inp.value.trim())) inp.value = label;
+        }
     }
 
     function closeEditModal() {
@@ -489,7 +566,9 @@ const Quiz = (function () {
             image: editState.imageDataUrl || '',
             options: [],
             answer: type === 'judge' ? (editState.judgeAnswer === true) : '',
-            answerKey: null
+            answerKey: null,
+            musicxml: editState.xmlText || '',
+            autoKey: (typeof editState.autoKey === 'number' && editState.autoKey >= 0) ? editState.autoKey : -1
         };
         if (type === 'choice') {
             const optText = $('quiz-edit-options').value;
@@ -551,6 +630,7 @@ const Quiz = (function () {
         const cur = session.answers[q.id];
         let body = '';
         if (q.image) body += `<img class="quiz-q-img" src="${q.image}" alt="题目图片">`;
+        if (q.musicxml) body += '<div class="quiz-q-score"></div>';
         body += `<div class="quiz-q-text">${escapeHtml(q.text)}</div>`;
 
         if (q.type === 'choice') {
@@ -576,6 +656,20 @@ const Quiz = (function () {
         }
 
         $('quiz-question-card').innerHTML = body;
+
+        // MusicXML 谱例：异步加载 + 渲染（切题时用序号丢弃过期结果）
+        if (q.musicxml) {
+            const holder = $('quiz-question-card').querySelector('.quiz-q-score');
+            const token = ++xmlRenderSeq;
+            quizLoadXml(q).then(xml => {
+                if (token !== xmlRenderSeq || !holder || !holder.isConnected) return;
+                if (typeof renderParsedMusicXml !== 'function') return;
+                renderParsedMusicXml(holder, quizParseXml(xml), { maxWidth: 900 });
+            }).catch(err => {
+                if (token !== xmlRenderSeq || !holder) return;
+                holder.innerHTML = '<p class="quiz-xml-error">谱例加载失败：' + escapeHtml(err && err.message ? err.message : '') + '</p>';
+            });
+        }
 
         if (q.type === 'analysis') {
             const keyInp = $('quiz-analysis-key');
@@ -634,7 +728,8 @@ const Quiz = (function () {
 
         // 再次进入作答时，恢复上一次保存的音符/和弦标记/调性（交卷前不清空作答结果）
         const saved = session.answers[q.id];
-        if (saved && typeof saved === 'object' && Array.isArray(saved.measures)) {
+        const restoredFromSaved = !!(saved && typeof saved === 'object' && Array.isArray(saved.measures));
+        if (restoredFromSaved) {
             hwState.measures = JSON.parse(JSON.stringify(saved.measures));
             if (typeof saved.keyIndex === 'number') hwState.keyIndex = saved.keyIndex;
             if (saved.timeSig) {
@@ -643,12 +738,14 @@ const Quiz = (function () {
                 if (timeSel) timeSel.value = saved.timeSig;
             }
             if (Array.isArray(saved.ties)) hwState.ties = JSON.parse(JSON.stringify(saved.ties));
+            if (saved.lockVoice || saved.lockMelody) hwState.lockVoice = saved.lockVoice || 'S';  // 恢复「旋律已锁定」状态
             hwState.checkResults = null; // 旧的 ✓/✗ 不再保留，进入后可重新检查
         }
 
         hwBuildKeySelect();
         hwBuildFuncButtons();
         hwBuildInvButtons();
+        if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
         const checkSummary = document.getElementById('hw-check-summary');
         if (checkSummary) checkSummary.innerHTML = '';
         const hwStatus = document.getElementById('hw-status');
@@ -663,22 +760,30 @@ const Quiz = (function () {
         if (typeof appState !== 'undefined') appState.currentMode = 'homework';
         pageManager.switchToPage('learn-page');
 
-        // 分析题：加载 MusicXML 谱例（音符已填好，学生只需标调性/和弦标记）
-        if (q.type === 'analysis' && q.musicxml) {
-            fetch(q.musicxml)
-                .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+        // 带 MusicXML 的主观题：谱例自动铺进编辑器（已有保存的作答时不再覆盖，避免清掉学生已写内容）
+        //  - 分析题：音符全部给好，学生只标调性 / 和弦标记
+        //  - 配和声题：旋律声部自动填好并锁定，学生只写其余声部
+        if ((q.type === 'analysis' || q.type === 'harmonize') && q.musicxml && !restoredFromSaved) {
+            quizLoadXml(q)
                 .then(xml => {
-                    const parsed = parseMusicXmlToMeasures(xml);
-                    hwState.measures = parsed.measures;
-                    hwState.keyIndex = parsed.keyIndex;
-                    hwState.timeSig = parsed.timeSig;
+                    const parsed = quizParseXml(xml);
+                    if (q.type === 'analysis') {
+                        hwState.measures = parsed.measures;
+                        hwState.keyIndex = parsed.keyIndex;
+                        hwState.timeSig = parsed.timeSig;
+                        const timeSel = document.getElementById('hw-time-select');
+                        if (timeSel) timeSel.value = hwState.timeSig;
+                    } else if (typeof hwApplyMelodyPrefill === 'function') {
+                        hwApplyMelodyPrefill(parsed);
+                    }
                     hwBuildKeySelect(); hwBuildFuncButtons(); hwBuildInvButtons();
+                    if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
                     hwRender();
                 })
                 .catch(err => {
                     hwResetState(); hwBuildKeySelect(); hwBuildFuncButtons(); hwBuildInvButtons();
                     hwRender();
-                    alert('谱例加载失败：' + (err && err.message ? err.message : err) + '\n请确认 MusicXML 路径是否正确');
+                    alert('谱例加载失败：' + (err && err.message ? err.message : err));
                 });
         } else {
             setTimeout(() => hwRender(), 50);
@@ -700,7 +805,9 @@ const Quiz = (function () {
             measures: JSON.parse(JSON.stringify(hwState.measures || [])),
             ties: JSON.parse(JSON.stringify(hwState.ties || [])),
             checkResults: results,
-            answered: quizHasMeasuresContent(hwState.measures)
+            answered: quizHasMeasuresContent(hwState.measures, hwState.lockVoice),
+            lockVoice: hwState.lockVoice || null,
+            lockMelody: !!hwState.lockVoice
         };
         ans.score = quizScoreSubjective(q, ans);
         session.answers[q.id] = ans;
@@ -725,11 +832,11 @@ const Quiz = (function () {
     function quizNormSeq(s) {
         return String(s || '').replace(/\s+/g, '').replace(/[，,、;；]/g, ',').replace(/64/g, '46').toLowerCase();
     }
-    // 主观题答案是否包含实际作答内容（写入音符或和弦标记）
-    function quizHasMeasuresContent(measures) {
+    // 主观题答案是否包含实际作答内容（写入音符或和弦标记）；lockVoice 为题目给定的旋律声部，不计入作答
+    function quizHasMeasuresContent(measures, lockVoice) {
         return (measures || []).some(m => {
             if (!m || typeof m !== 'object') return false;
-            const hasNote = !!(m.voices && ['S', 'A', 'T', 'B'].some(v => (m.voices[v] || []).length > 0));
+            const hasNote = !!(m.voices && ['S', 'A', 'T', 'B'].some(v => v !== lockVoice && (m.voices[v] || []).length > 0));
             const hasLabel = !!(m.chordLabels && m.chordLabels.length > 0);
             return hasNote || hasLabel;
         });
@@ -770,6 +877,28 @@ const Quiz = (function () {
         return -1;
     }
 
+    // ==================== MusicXML 谱例（题目） ====================
+    // q.musicxml 既可以是内联 XML 文本，也可以是 musicxml/xxx.musicxml 路径
+    function quizHasXml(q) { return !!(q && q.musicxml); }
+    function quizLoadXml(q) {
+        if (!quizHasXml(q)) return Promise.reject(new Error('该题没有谱例'));
+        if (typeof loadMusicXmlText !== 'function') return Promise.reject(new Error('MusicXML 加载器未就绪'));
+        return loadMusicXmlText(q.musicxml);
+    }
+    function quizParseXml(xml) {
+        if (typeof parseMusicXmlToMeasures !== 'function') return { measures: [], keyIndex: 0, timeSig: '4/4' };
+        return parseMusicXmlToMeasures(xml);
+    }
+    function quizKeyLabel(idx) {
+        return (typeof hwKeyLabelFromIndex === 'function') ? hwKeyLabelFromIndex(idx) : '';
+    }
+    // 期望调：老师手填 > MusicXML 自动解析 > 题干推导
+    function quizExpectedKeyIndex(q) {
+        if (typeof q.answerKey === 'number' && q.answerKey >= 0) return q.answerKey;
+        if (typeof q.autoKey === 'number' && q.autoKey >= 0) return q.autoKey;
+        return quizDeriveKeyIndex(q.text);
+    }
+
     // 主观题（连接/配和声）评分
     function quizScoreSubjective(q, ans) {
         const full = Number(q && q.score) || 0;
@@ -799,8 +928,8 @@ const Quiz = (function () {
         }
 
         // 配和声：调 2 分，其余按和弦数量均分
-        // 优先使用老师录入的「参考答案调性」，没有则尝试从题干推导
-        const expectedKey = (typeof q.answerKey === 'number' && q.answerKey >= 0) ? q.answerKey : quizDeriveKeyIndex(q.text);
+        // 优先使用老师录入的「参考答案调性」，没有则用 MusicXML 解析出的调，再退回题干推导
+        const expectedKey = quizExpectedKeyIndex(q);
         const hasKeyCheck = expectedKey >= 0;
         const keyPoints = hasKeyCheck ? 2 : 0;
         const restTotal = full - keyPoints;
@@ -891,6 +1020,10 @@ const Quiz = (function () {
             } else if (q.type === 'analysis') {
                 const stu = (ans && typeof ans === 'object') ? ans : { key: '', measures: ['', '', '', ''] };
                 const std = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
+                // 调性答案：老师填了就用；没填但题目带 MusicXML 时，用自动解析出的调
+                const stdKey = (std.key && std.key.trim())
+                    ? std.key
+                    : ((typeof q.autoKey === 'number' && q.autoKey >= 0) ? quizKeyLabel(q.autoKey) : '');
 
                 // 分析题：每空 3 分（调性 1 空 + 小节1~4 各 1 空，共 5 空），小节内按和弦数均摊
                 const boxScore = q.score / 5;
@@ -898,9 +1031,9 @@ const Quiz = (function () {
                 got = 0; // 复用外层 got，避免被遮蔽导致最终计分丢失
 
                 // 调性框
-                if (std.key && std.key.trim()) {
+                if (stdKey) {
                     full += boxScore;
-                    if (quizAnalysisMatch(stu.key, std.key)) got += boxScore;
+                    if (quizAnalysisMatch(stu.key, stdKey)) got += boxScore;
                 }
 
                 // 每小节框：小节内按和弦数均摊该小节总分
@@ -1320,6 +1453,37 @@ const Quiz = (function () {
                 if (editState) editState.imageDataUrl = '';
                 $('quiz-edit-img-preview').innerHTML = '';
             }
+        });
+        // 题目 MusicXML 上传（.xml / .musicxml / .mxl），自动识别调并回填参考答案
+        $('quiz-edit-xml-file')?.addEventListener('change', async e => {
+            const f = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (!f || !editState) return;
+            const statusEl = $('quiz-edit-xml-status');
+            try {
+                if (typeof readMusicXmlFile !== 'function') throw new Error('读取器未就绪');
+                if (statusEl) { statusEl.className = 'quiz-edit-xml-status'; statusEl.textContent = '⏳ 正在解析谱例…'; }
+                const xml = await readMusicXmlFile(f);
+                const parsed = quizParseXml(xml);
+                if (!parsed.measures.length) throw new Error('没有解析到小节，请确认是 MusicXML 文件');
+                editState.xmlText = xml;
+                editState.autoKey = parsed.keyIndex;
+                renderXmlEditStatus();
+                fillKeyFromXml(parsed);
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.className = 'quiz-edit-xml-status error';
+                    statusEl.textContent = '❌ 谱例读取失败：' + (err && err.message ? err.message : err);
+                }
+            }
+        });
+        // 移除题目谱例
+        $('quiz-edit-xml-status')?.addEventListener('click', e => {
+            if (e.target.id !== 'quiz-edit-xml-clear') return;
+            if (!editState) return;
+            editState.xmlText = '';
+            editState.autoKey = -1;
+            renderXmlEditStatus();
         });
         $('quiz-edit-answer-true')?.addEventListener('click', () => { if (editState) editState.judgeAnswer = true; updateJudgeButtons(); });
         $('quiz-edit-answer-false')?.addEventListener('click', () => { if (editState) editState.judgeAnswer = false; updateJudgeButtons(); });

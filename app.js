@@ -358,6 +358,176 @@ function renderFourPartScore(container, measures, annotations, duration) {
     }
 }
 
+// ==================== MusicXML 只读谱例渲染（VexFlow） ====================
+// 用途：题库题目的谱例、教学内容里的 MusicXML 块、老师端的谱例预览。
+// parsed = parseMusicXmlToMeasures() 的返回值 { measures, keyIndex, timeSig }
+function musicXmlDurBeats(dur) { return (typeof HW_DUR_BEATS !== 'undefined' ? HW_DUR_BEATS[dur] : 1) || 1; }
+function musicXmlPadDur(beats) {
+    if (beats >= 4) return 'w';
+    if (beats >= 3) return 'hd';
+    if (beats >= 2) return 'h';
+    if (beats >= 1.5) return 'qd';
+    if (beats >= 1) return 'q';
+    if (beats >= 0.75) return '8d';
+    if (beats >= 0.5) return '8';
+    return '16';
+}
+function hwKeyLabelFromIndex(idx) {
+    const k = (typeof HW_KEY_OPTIONS !== 'undefined' && HW_KEY_OPTIONS[idx]) ? HW_KEY_OPTIONS[idx] : null;
+    if (!k) return '';
+    return k.letter + (k.acc || '') + (k.major ? '大调' : '小调');
+}
+// —— 以下函数在下方依次实现：renderParsedMusicXml / loadMusicXmlText / renderMusicXmlSource / readMusicXmlFile ——
+function renderParsedMusicXml(container, parsed, opts) {
+    if (!container) return;
+    const options = opts || {};
+    const measures = (parsed && parsed.measures) || [];
+    if (!measures.length) {
+        container.innerHTML = '<p class="ch-text">该 MusicXML 没有解析到小节（请检查文件是否有效）</p>';
+        return;
+    }
+    if (!vexFlowReady()) { vexFallback(container, '谱例渲染库未加载'); return; }
+    const VF = Vex.Flow;
+    const keyOpt = (typeof HW_KEY_OPTIONS !== 'undefined' && HW_KEY_OPTIONS[parsed.keyIndex]) || { spec: 'C' };
+    const timeSig = parsed.timeSig || '4/4';
+    const beats = parseInt(String(timeSig).split('/')[0], 10) || 4;
+
+    const maxWidth = options.maxWidth || 1100;
+    const width = Math.max(Math.min((container.clientWidth || 0) - 10, maxWidth), 300);
+    const staveX = 18;
+    const clefW = 78;
+    const usable = width - staveX - 24;
+    const perSystem = Math.max(1, Math.min(measures.length, options.perSystem || Math.max(1, Math.round(usable / 200))));
+    const systems = [];
+    for (let i = 0; i < measures.length; i += perSystem) systems.push({ start: i, end: Math.min(i + perSystem, measures.length) - 1 });
+    const sysH = options.systemH || 200;
+    const height = systems.length * sysH + 16;
+
+    container.innerHTML = '';
+    const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
+    renderer.resize(width, height);
+    const ctx = renderer.getContext();
+
+    systems.forEach((sys, si) => {
+        const top = si * sysH + 12;
+        const noteArea = usable - clefW;
+        const weights = [];
+        for (let mi = sys.start; mi <= sys.end; mi++) {
+            const m = measures[mi];
+            const n = ['S', 'A', 'T', 'B'].reduce((acc, v) => Math.max(acc, (m.voices && m.voices[v] ? m.voices[v].length : 0)), 1);
+            weights.push(60 + 26 * n);
+        }
+        const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+        let x = staveX;
+        const staves = [];
+        for (let mi = sys.start; mi <= sys.end; mi++) {
+            const mw = noteArea * weights[mi - sys.start] / totalW + (mi === sys.start ? clefW : 0);
+            const treble = new VF.Stave(x, top, mw);
+            const bass = new VF.Stave(x, top + 96, mw);
+            if (mi === sys.start) {
+                treble.addClef('treble').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
+                bass.addClef('bass').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
+            }
+            treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
+            bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
+            staves.push({ mi: mi, treble: treble, bass: bass });
+            x += mw;
+        }
+        staves.forEach((s, idx) => {
+            s.treble.setContext(ctx).draw();
+            s.bass.setContext(ctx).draw();
+            if (idx === 0) {
+                new VF.StaveConnector(s.treble, s.bass).setType('brace').setContext(ctx).draw();
+                new VF.StaveConnector(s.treble, s.bass).setType('singleLeft').setContext(ctx).draw();
+            }
+            const isLast = (s.mi === measures.length - 1);
+            new VF.StaveConnector(s.treble, s.bass).setType(isLast ? 'end' : 'singleRight').setContext(ctx).draw();
+        });
+        staves.forEach(s => {
+            const m = measures[s.mi];
+            const build = (voiceKey, clef, stemDir) => {
+                const list = ((m.voices && m.voices[voiceKey]) || []).slice().sort((a, b) => a.beat - b.beat);
+                if (!list.length) return null;
+                const tickables = [];
+                let cursor = 0;
+                list.forEach(nt => {
+                    const gap = Math.round((nt.beat - cursor) * 100) / 100;
+                    if (gap > 0.01) tickables.push(new VF.GhostNote(musicXmlPadDur(gap)));
+                    const d = musicXmlDurBeats(nt.dur);
+                    if (nt.rest || !nt.pitch) {
+                        tickables.push(new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: String(nt.dur) + 'r', clef: clef }));
+                    } else {
+                        const keys = [nt.pitch];
+                        const sn = new VF.StaveNote({ keys: keys, duration: nt.dur, clef: clef });
+                        addVexAccidentals(sn, keys);
+                        sn.setStemDirection(stemDir);
+                        tickables.push(sn);
+                    }
+                    cursor = nt.beat + d;
+                });
+                const v = new VF.Voice({ num_beats: beats, beat_value: 4 }).setMode(VF.Voice.Mode.SOFT);
+                v.addTickables(tickables);
+                return v;
+            };
+            const trebleVoices = [build('S', 'treble', VF.Stem.UP), build('A', 'treble', VF.Stem.DOWN)].filter(Boolean);
+            const bassVoices = [build('T', 'bass', VF.Stem.UP), build('B', 'bass', VF.Stem.DOWN)].filter(Boolean);
+            const justify = s.treble.getNoteEndX() - s.treble.getNoteStartX() - 8;
+            if (trebleVoices.length) {
+                new VF.Formatter().joinVoices(trebleVoices).format(trebleVoices, justify);
+                trebleVoices.forEach(v => v.draw(ctx, s.treble));
+            }
+            if (bassVoices.length) {
+                new VF.Formatter().joinVoices(bassVoices).format(bassVoices, justify);
+                bassVoices.forEach(v => v.draw(ctx, s.bass));
+            }
+        });
+    });
+}
+
+// MusicXML 文本加载：既支持内联 XML 文本，也支持 musicxml/xxx.musicxml 路径
+function loadMusicXmlText(source) {
+    const s = String(source || '').trim();
+    if (!s) return Promise.reject(new Error('谱例内容为空'));
+    if (s.charAt(0) === '<') return Promise.resolve(s);
+    return fetch(s).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+}
+// 渲染 MusicXML 到容器（自动加载 + 解析 + 绘制）
+function renderMusicXmlSource(el, source, opts) {
+    if (!el) return;
+    el.innerHTML = '<p class="ch-text">谱例加载中…</p>';
+    loadMusicXmlText(source)
+        .then(xml => renderParsedMusicXml(el, parseMusicXmlToMeasures(xml), opts))
+        .catch(err => {
+            el.innerHTML = '<p class="ch-text">谱例加载失败：' + (err && err.message ? err.message : '请检查 MusicXML 文件') + '</p>';
+        });
+}
+// 读取 MusicXML 文件（支持 .xml / .musicxml / .mxl 压缩包）
+function readMusicXmlFile(file) {
+    const name = (file && file.name ? file.name : '').toLowerCase();
+    if (/\.mxl$/.test(name)) {
+        if (typeof JSZip === 'undefined') return Promise.reject(new Error('JSZip 未加载，无法解析 .mxl'));
+        return JSZip.loadAsync(file).then(zip => {
+            const containerFile = zip.file('META-INF/container.xml');
+            if (!containerFile) throw new Error('压缩包内缺少 META-INF/container.xml');
+            return containerFile.async('string').then(xml => {
+                const doc = new DOMParser().parseFromString(xml, 'application/xml');
+                const root = doc.querySelector('rootfile');
+                const path = root ? root.getAttribute('full-path') : null;
+                if (!path) throw new Error('压缩包内未找到谱例文件');
+                const f = zip.file(path);
+                if (!f) throw new Error('压缩包内找不到 ' + path);
+                return f.async('string');
+            });
+        });
+    }
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('文件读取失败'));
+        reader.readAsText(file, 'utf-8');
+    });
+}
+
 // ==================== 各章节教学内容（基于斯波索宾《和声学教程》） ====================
 const chapterContent = {
     1: {
@@ -1112,12 +1282,119 @@ function openAnalysisExercise(chapter, item) {
         alert('该谱例数据待提供');
     }
 }
+// ==================== 教学内容：老师在线编辑（覆盖 chapterContent） ====================
+// 存储优先级：localStorage（本机编辑）> chapter-data.js（随仓库发布）> app.js 内置内容
+const CHAPTER_CONTENT_KEY = 'harmony_chapter_content_v1';
+let chapterOverrides = {};
+let chapterEditState = null;
+const CE_BLOCK_LABELS = {
+    heading: '小标题', text: '文字段落', image: '图片', musicxml: 'MusicXML 谱例',
+    example: '内置谱例（只读）', practice: '练习入口（只读）', html: 'HTML 图形块（只读）'
+};
+// 任课教师身份：与学生信息的「专业班级」约定一致（题库管理也用这个判断）
+function isTeacherUser() {
+    const ui = (appState && appState.userInfo) || {};
+    return String(ui.majorClass || '').trim() === '任课教师';
+}
+function initChapterOverrides() {
+    chapterOverrides = {};
+    try {
+        const raw = localStorage.getItem(CHAPTER_CONTENT_KEY);
+        if (raw) {
+            const obj = JSON.parse(raw);
+            if (obj && typeof obj === 'object') chapterOverrides = obj;
+        }
+    } catch (e) { chapterOverrides = {}; }
+    const bundled = window.__CHAPTER_DATA__;
+    if (bundled && typeof bundled === 'object') {
+        Object.keys(bundled).forEach(k => { if (!chapterOverrides[k]) chapterOverrides[k] = bundled[k]; });
+    }
+}
+function getChapterContent(chapterId) {
+    const base = chapterContent[chapterId] || { teaching: [], analysis: '', exercises: [] };
+    const content = {
+        teaching: (base.teaching || []).slice(),
+        analysis: base.analysis || '',
+        exercises: (base.exercises || []).slice(),
+        analysisItems: base.analysisItems,
+        analysisExamples: base.analysisExamples
+    };
+    const ov = chapterOverrides[String(chapterId)];
+    if (ov) {
+        if (Array.isArray(ov.teaching)) content.teaching = JSON.parse(JSON.stringify(ov.teaching));
+        if (typeof ov.analysis === 'string') content.analysis = ov.analysis;
+        if (Array.isArray(ov.exercises)) content.exercises = ov.exercises.slice();
+    }
+    return content;
+}
+function saveChapterOverride(chapterId, patch) {
+    const id = String(chapterId);
+    chapterOverrides[id] = Object.assign({}, chapterOverrides[id] || {}, patch);
+    try {
+        localStorage.setItem(CHAPTER_CONTENT_KEY, JSON.stringify(chapterOverrides));
+        return true;
+    } catch (e) {
+        alert('❌ 保存失败：浏览器本地存储已满（图片或乐谱体积过大）。\n请先「⬇ 导出 chapter-data.js」备份，再减少/压缩图片后重试。');
+        return false;
+    }
+}
+function clearChapterOverride(chapterId) {
+    delete chapterOverrides[String(chapterId)];
+    try { localStorage.setItem(CHAPTER_CONTENT_KEY, JSON.stringify(chapterOverrides)); } catch (e) { }
+}
+// 导出 chapter-data.js（覆盖项目根目录同名文件并提交后，学生端生效）
+function exportChapterData() {
+    const data = '// 由 App「教学内容 → 编辑本页 → 导出」生成\nwindow.__CHAPTER_DATA__ = ' + JSON.stringify(chapterOverrides) + ';\n';
+    downloadTextFile(data, 'chapter-data.js', 'text/javascript');
+}
+function downloadTextFile(content, filename, mime) {
+    const blob = new Blob([content], { type: (mime || 'text/plain') + ';charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+// 图片压缩：谱例多为线条图，优先 PNG；过大再退 JPEG，避免撑爆 localStorage
+function readImageCompressed(file, maxSide, quality) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+                const limit = maxSide || 1400;
+                const scale = Math.min(1, limit / Math.max(img.width || 1, img.height || 1));
+                const w = Math.max(1, Math.round((img.width || 1) * scale));
+                const h = Math.max(1, Math.round((img.height || 1) * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const c2d = canvas.getContext('2d');
+                c2d.fillStyle = '#ffffff';
+                c2d.fillRect(0, 0, w, h);
+                c2d.drawImage(img, 0, 0, w, h);
+                let dataUrl = canvas.toDataURL('image/png');
+                if (dataUrl.length > 900000) dataUrl = canvas.toDataURL('image/jpeg', quality || 0.88);
+                resolve(dataUrl);
+            };
+            img.onerror = () => reject(new Error('图片解析失败'));
+            img.src = reader.result;
+        };
+        reader.onerror = () => reject(new Error('图片读取失败'));
+        reader.readAsDataURL(file);
+    });
+}
+
 function loadChapterContent(chapter) {
     const container = document.getElementById('learn-content');
     if (!container) return;
 
-    const content = chapterContent[chapter.id] || { teaching: [], analysis: '', exercises: [] };
+    const content = getChapterContent(chapter.id);
     const exampleData = []; // 存储谱例完整数据，供渲染与播放使用
+    const xmlBlocks = [];   // MusicXML 谱例块（老师通过页面编辑器插入）
 
     // 构建教学内容区块
     const teachingHtml = content.teaching.map(block => {
@@ -1126,6 +1403,20 @@ function loadChapterContent(chapter) {
         }
         if (block.type === 'text') {
             return `<p class="ch-text">${block.content}</p>`;
+        }
+        if (block.type === 'image') {
+            return `<figure class="ch-image">
+                    <img src="${block.src}" alt="${block.caption || '教学内容图片'}" loading="lazy">
+                    ${block.caption ? `<figcaption>${block.caption}</figcaption>` : ''}
+                </figure>`;
+        }
+        if (block.type === 'musicxml') {
+            const idx = xmlBlocks.length;
+            xmlBlocks.push(block);
+            return `<div class="ch-example ch-xml-block">
+                    <div class="ch-example-title">${block.title || '谱例（MusicXML）'}</div>
+                    <div class="ch-score ch-xml-score" data-xml-idx="${idx}"></div>
+                </div>`;
         }
         if (block.type === 'example') {
             const idx = exampleData.length;
@@ -1178,7 +1469,9 @@ function loadChapterContent(chapter) {
     container.innerHTML = `
         <div class="chapter-detail">
             <div class="ch-section">
-                <h2 class="ch-section-title"><i class="fas fa-book-open"></i> 教学内容</h2>
+                <h2 class="ch-section-title"><i class="fas fa-book-open"></i> 教学内容
+                    ${isTeacherUser() ? '<button class="ch-edit-btn" id="ch-edit-btn" type="button"><i class="fas fa-pen"></i> 编辑本页</button>' : ''}
+                </h2>
                 <div class="ch-teaching">${teachingHtml}</div>
             </div>
             ${analysisHtml}
@@ -1188,7 +1481,7 @@ function loadChapterContent(chapter) {
     `;
 
     // 渲染所有谱例（VexFlow 静态渲染）
-    document.querySelectorAll('.ch-score').forEach(el => {
+    document.querySelectorAll('.ch-score[data-example-idx]').forEach(el => {
         const idx = parseInt(el.dataset.exampleIdx);
         const block = exampleData[idx];
         if (!block) return;
@@ -1196,6 +1489,18 @@ function loadChapterContent(chapter) {
         else if (block.measures) renderProgressionScore(el, block.measures, block.duration);
         else renderTriadScore(el, block.notes, block.duration);
     });
+
+    // 渲染老师插入的 MusicXML 谱例块
+    document.querySelectorAll('.ch-xml-score').forEach(el => {
+        const idx = parseInt(el.dataset.xmlIdx, 10);
+        const block = xmlBlocks[idx];
+        if (!block) return;
+        renderMusicXmlSource(el, block.xml || block.musicxml || '', { maxWidth: 1100 });
+    });
+
+    // 任课教师：打开「编辑本页」
+    const chEditBtn = container.querySelector('#ch-edit-btn');
+    if (chEditBtn) chEditBtn.addEventListener('click', () => openChapterEditor(chapter));
 
     // 绑定和声分析「去练习」按钮
     document.querySelectorAll('.ch-analysis-btn').forEach(btn => {
@@ -1260,6 +1565,239 @@ function loadChapterContent(chapter) {
         }, { threshold: 0.3 });
         observer.observe(endMarker);
     }
+}
+
+// ==================== 教学内容在线编辑（弹窗） ====================
+function openChapterEditor(chapter) {
+    if (!isTeacherUser()) { alert('仅「任课教师」可以编辑教学内容'); return; }
+    const content = getChapterContent(chapter.id);
+    chapterEditState = { chapter: chapter, blocks: JSON.parse(JSON.stringify(content.teaching || [])) };
+    const titleEl = document.getElementById('chapter-edit-title');
+    if (titleEl) titleEl.textContent = '✏️ 编辑教学内容 · ' + chapter.title;
+    renderChapterEditBlocks();
+    const modal = document.getElementById('chapter-edit-modal');
+    if (modal) modal.style.display = 'flex';
+}
+function closeChapterEditor() {
+    const modal = document.getElementById('chapter-edit-modal');
+    if (modal) modal.style.display = 'none';
+    chapterEditState = null;
+}
+function ceEscape(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+function ceActions(idx, total) {
+    return `<span class="ce-actions">
+        <button type="button" data-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" data-act="down" ${idx === total - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" data-act="del">删除</button>
+    </span>`;
+}
+function ceBlockRowHtml(b, i, total) {
+    const type = b.type || 'text';
+    const label = CE_BLOCK_LABELS[type] || type;
+    const head = `<div class="ce-block-head"><span class="ce-type">${label}</span><span class="ce-spacer"></span>${ceActions(i, total)}</div>`;
+    let body = '';
+    if (type === 'heading') {
+        body = `<input class="ce-input" data-field="text" value="${ceEscape(b.text)}" placeholder="小标题文字">`;
+    } else if (type === 'text') {
+        body = `<textarea class="ce-textarea" rows="3" data-field="content" placeholder="正文内容">${ceEscape(b.content)}</textarea>`;
+    } else if (type === 'image') {
+        body = `${b.src ? `<img class="ce-thumb" src="${b.src}" alt="图片预览">` : '<div class="ce-readonly">尚未选择图片</div>'}
+            <input class="ce-input" data-field="caption" value="${ceEscape(b.caption || '')}" placeholder="图片说明（可选）" style="margin-bottom:6px;">
+            <button type="button" class="btn btn-small" data-act="replace-image">${b.src ? '更换图片' : '选择图片'}</button>`;
+    } else if (type === 'musicxml') {
+        let status = '尚未上传 MusicXML';
+        let ok = false;
+        if (b.xml) {
+            try {
+                const p = parseMusicXmlToMeasures(b.xml);
+                if (p.measures.length) {
+                    status = '调：' + (hwKeyLabelFromIndex(p.keyIndex) || '未识别') + ' · 拍号 ' + p.timeSig + ' · ' + p.measures.length + ' 小节';
+                    ok = true;
+                } else status = '未解析到小节';
+            } catch (e) { status = '解析失败：' + (e.message || e); }
+        }
+        body = `<input class="ce-input" data-field="title" value="${ceEscape(b.title || '')}" placeholder="谱例标题（可选）" style="margin-bottom:6px;">
+            <div class="ce-xml-status${ok ? '' : ' error'}">${ceEscape(status)}</div>
+            <div class="ce-xml-preview"></div>
+            <button type="button" class="btn btn-small" data-act="replace-xml">${b.xml ? '更换 MusicXML' : '上传 MusicXML'}</button>`;
+    } else {
+        const desc = type === 'example' ? (b.title || '谱例')
+            : type === 'practice' ? (b.label || '集中练习入口')
+            : 'HTML 图形块（如需修改请改代码）';
+        body = `<div class="ce-readonly">${ceEscape(desc)}</div>`;
+    }
+    return `<div class="ce-block" data-type="${type}" data-idx="${i}">${head}${body}</div>`;
+}
+
+function renderChapterEditBlocks() {
+    const wrap = document.getElementById('chapter-edit-blocks');
+    if (!wrap || !chapterEditState) return;
+    const blocks = chapterEditState.blocks;
+    if (!blocks.length) {
+        wrap.innerHTML = '<div class="ce-readonly">本章暂无教学内容块，可用上方按钮添加。</div>';
+        return;
+    }
+    wrap.innerHTML = blocks.map((b, i) => ceBlockRowHtml(b, i, blocks.length)).join('');
+    // MusicXML 预览（放在可见的弹窗内才测量得到宽度）
+    wrap.querySelectorAll('.ce-block[data-type="musicxml"]').forEach(row => {
+        const idx = parseInt(row.dataset.idx, 10);
+        const b = blocks[idx];
+        const holder = row.querySelector('.ce-xml-preview');
+        if (!b || !holder || !b.xml) return;
+        try { renderParsedMusicXml(holder, parseMusicXmlToMeasures(b.xml), { maxWidth: 660, systemH: 180 }); }
+        catch (e) { holder.innerHTML = '<p class="quiz-xml-error">预览失败：' + ceEscape(e.message || e) + '</p>'; }
+    });
+}
+function saveChapterEdit() {
+    if (!chapterEditState) return;
+    const chapter = chapterEditState.chapter;
+    const clean = chapterEditState.blocks.filter(b => {
+        if (!b || typeof b !== 'object') return false;
+        if (b.type === 'text') return String(b.content || '').trim() !== '';
+        if (b.type === 'heading') return String(b.text || '').trim() !== '';
+        if (b.type === 'image') return !!b.src;
+        if (b.type === 'musicxml') return !!b.xml;
+        return true;
+    });
+    if (!saveChapterOverride(chapter.id, { teaching: clean })) return;
+    closeChapterEditor();
+    loadChapterContent(chapter);
+    const container = document.getElementById('learn-content');
+    if (container) {
+        const tip = document.createElement('div');
+        tip.className = 'ch-save-tip';
+        tip.textContent = '✅ 已保存，本机立即生效。点「⬇ 导出 chapter-data.js」并覆盖项目同名文件提交后，学生端才会同步。';
+        container.insertBefore(tip, container.firstChild);
+        setTimeout(() => { if (tip.parentNode) tip.parentNode.removeChild(tip); }, 9000);
+    }
+}
+
+// 编辑弹窗的事件绑定（只绑定一次）
+function setupChapterEditEvents() {
+    const wrap = document.getElementById('chapter-edit-blocks');
+    if (wrap) {
+        // 输入 → 直接写回数据（保存时无需再读 DOM）
+        wrap.addEventListener('input', e => {
+            if (!chapterEditState) return;
+            const row = e.target.closest('.ce-block');
+            const field = e.target.dataset ? e.target.dataset.field : null;
+            if (!row || !field) return;
+            const block = chapterEditState.blocks[parseInt(row.dataset.idx, 10)];
+            if (block) block[field] = e.target.value;
+        });
+        // 块操作
+        wrap.addEventListener('click', e => {
+            if (!chapterEditState) return;
+            const btn = e.target.closest('button[data-act]');
+            if (!btn) return;
+            const row = btn.closest('.ce-block');
+            if (!row) return;
+            const idx = parseInt(row.dataset.idx, 10);
+            const blocks = chapterEditState.blocks;
+            const act = btn.dataset.act;
+            if (act === 'up' && idx > 0) {
+                [blocks[idx - 1], blocks[idx]] = [blocks[idx], blocks[idx - 1]];
+                renderChapterEditBlocks();
+            } else if (act === 'down' && idx < blocks.length - 1) {
+                [blocks[idx + 1], blocks[idx]] = [blocks[idx], blocks[idx + 1]];
+                renderChapterEditBlocks();
+            } else if (act === 'del') {
+                if (!confirm('确定删除这一块内容？')) return;
+                blocks.splice(idx, 1);
+                renderChapterEditBlocks();
+            } else if (act === 'replace-image') {
+                chapterEditState.imageTargetIdx = idx;
+                const inp = document.getElementById('chapter-edit-img-input');
+                if (inp) inp.click();
+            } else if (act === 'replace-xml') {
+                chapterEditState.xmlTargetIdx = idx;
+                const inp = document.getElementById('chapter-edit-xml-input');
+                if (inp) inp.click();
+            }
+        });
+    }
+    // 工具栏：新增块
+    document.querySelectorAll('.chapter-edit-toolbar [data-add]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            if (!chapterEditState) return;
+            const type = btn.dataset.add;
+            let block;
+            if (type === 'heading') block = { type: 'heading', text: '' };
+            else if (type === 'text') block = { type: 'text', content: '' };
+            else if (type === 'image') block = { type: 'image', src: '', caption: '' };
+            else block = { type: 'musicxml', xml: '', title: '' };
+            chapterEditState.blocks.push(block);
+            renderChapterEditBlocks();
+            const wrapEl = document.getElementById('chapter-edit-blocks');
+            if (wrapEl) wrapEl.scrollTop = wrapEl.scrollHeight;
+            const idx = chapterEditState.blocks.length - 1;
+            if (type === 'image') {
+                chapterEditState.imageTargetIdx = idx;
+                const inp = document.getElementById('chapter-edit-img-input');
+                if (inp) inp.click();
+            } else if (type === 'musicxml') {
+                chapterEditState.xmlTargetIdx = idx;
+                const inp = document.getElementById('chapter-edit-xml-input');
+                if (inp) inp.click();
+            }
+        });
+    });
+
+    // 图片文件
+    const imgInput = document.getElementById('chapter-edit-img-input');
+    if (imgInput) imgInput.addEventListener('change', async e => {
+        const file = e.target.files && e.target.files[0];
+        imgInput.value = '';
+        if (!file || !chapterEditState) return;
+        const idx = chapterEditState.imageTargetIdx;
+        if (typeof idx !== 'number' || !chapterEditState.blocks[idx]) return;
+        try {
+            const dataUrl = await readImageCompressed(file, 1400);
+            chapterEditState.blocks[idx].src = dataUrl;
+            renderChapterEditBlocks();
+        } catch (err) { alert('图片处理失败：' + (err.message || err)); }
+    });
+
+    // MusicXML 文件（.xml / .musicxml / .mxl）
+    const xmlInput = document.getElementById('chapter-edit-xml-input');
+    if (xmlInput) xmlInput.addEventListener('change', async e => {
+        const file = e.target.files && e.target.files[0];
+        xmlInput.value = '';
+        if (!file || !chapterEditState) return;
+        const idx = chapterEditState.xmlTargetIdx;
+        if (typeof idx !== 'number' || !chapterEditState.blocks[idx]) return;
+        try {
+            const xml = await readMusicXmlFile(file);
+            const parsed = parseMusicXmlToMeasures(xml);
+            if (!parsed.measures.length) throw new Error('没有解析到小节，请确认是 MusicXML 文件');
+            chapterEditState.blocks[idx].xml = xml;
+            if (!chapterEditState.blocks[idx].title) {
+                chapterEditState.blocks[idx].title = file.name.replace(/\.[^.]*$/, '');
+            }
+            renderChapterEditBlocks();
+        } catch (err) { alert('MusicXML 读取失败：' + (err.message || err)); }
+    });
+
+    // 底部按钮
+    const saveBtn = document.getElementById('chapter-edit-save');
+    if (saveBtn) saveBtn.addEventListener('click', saveChapterEdit);
+    const cancelBtn = document.getElementById('chapter-edit-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeChapterEditor);
+    const exportBtn = document.getElementById('chapter-edit-export');
+    if (exportBtn) exportBtn.addEventListener('click', exportChapterData);
+    const resetBtn = document.getElementById('chapter-edit-reset');
+    if (resetBtn) resetBtn.addEventListener('click', () => {
+        if (!chapterEditState) return;
+        if (!confirm('确定恢复课本内置内容？本机对该章的自定义修改会被清除（已导出的 chapter-data.js 不受影响）。')) return;
+        const chapter = chapterEditState.chapter;
+        clearChapterOverride(chapter.id);
+        closeChapterEditor();
+        loadChapterContent(chapter);
+    });
 }
 
 // 针对章节内容的集中练习（使用现有键盘答题系统）
@@ -2758,10 +3296,12 @@ function hwResetState() {
         currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, timeSig: '4/4',
         endBarType: 'boldDoubleRight', measureBarTypes: {}, caret: null, tieStart: null,
         chordFunc: 'T', chordInv: 'none', checkResults: null, selectedBarline: null, selNote: null,
+        lockVoice: null,
         measures: [hwNewMeasure(), hwNewMeasure(), hwNewMeasure(), hwNewMeasure()],
         ties: [], manualBreaks: new Set(), undoStack: [],
         ui: { svg: null, systems: [], measureGeom: [], noteObjs: { S: {}, A: {}, T: {}, B: {} } }
     };
+    if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
 }
 function hwMeasureBeats() { return parseInt(hwState.timeSig.split('/')[0], 10); }
 function hwEnsureMeasure(i) { while (hwState.measures.length <= i) hwState.measures.push(hwNewMeasure()); }
@@ -3105,15 +3645,29 @@ function hwUpdateStatus() {
     let caret = '未选择';
     if (hwState.caret) caret = '第' + (hwState.caret.m + 1) + '小节 第' + (Math.floor(hwState.caret.beat) + 1) + '拍';
     const tie = hwState.tieStart ? '（连线起点已选）' : '';
-    hwSetStatus('声部：' + HW_VOICE_NAMES[hwState.currentVoice] + ' ｜ 时值：' + HW_DUR_LABEL[hwState.currentDuration] + ' ｜ 模式：' + hwState.mode + ' ｜ 光标：' + caret + tie);
+    hwSetStatus('声部：' + HW_VOICE_NAMES[hwState.currentVoice] + (hwState.lockVoice ? '（' + HW_VOICE_NAMES[hwState.lockVoice] + '旋律已锁定）' : '') + ' ｜ 时值：' + HW_DUR_LABEL[hwState.currentDuration] + ' ｜ 模式：' + hwState.mode + ' ｜ 光标：' + caret + tie);
 }
 function hwToggleTie(voice, m1, b1, m2, b2) {
     const idx = hwState.ties.findIndex(t => t.voice === voice && ((t.m1 === m1 && t.b1 === b1 && t.m2 === m2 && t.b2 === b2) || (t.m1 === m2 && t.b1 === b2 && t.m2 === m1 && t.b2 === b1)));
     if (idx >= 0) hwState.ties.splice(idx, 1);
     else hwState.ties.push({ voice: voice, m1: m1, b1: b1, m2: m2, b2: b2 });
 }
+function hwVoiceLocked(v) {
+    return !!(hwState && hwState.lockVoice && v === hwState.lockVoice);
+}
+// 声部锁定提示 + 按钮 UI（配和声题由 MusicXML 自动填旋律时使用）
+function hwSyncVoiceLockUI() {
+    document.querySelectorAll('#homework-content .voice-btn').forEach(b => {
+        const locked = hwVoiceLocked(b.dataset.voice);
+        const base = b.textContent.replace(/\s*🔒/g, '');
+        b.textContent = locked ? base + ' 🔒' : base;
+        b.classList.toggle('locked', locked);
+        b.disabled = locked;
+    });
+}
 function hwInsertNote(pitch) {
     if (!hwState.caret) { hwSetStatus('请先点击谱面选择拍位', true); return; }
+    if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
     const segs = hwSplitDuration(hwState.caret.m, hwState.caret.beat, hwState.currentDuration);
@@ -3132,6 +3686,7 @@ function hwInsertNote(pitch) {
     hwRender();
 }
 function hwInsertRestAt(m, beat) {
+    if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
     const segs = hwSplitDuration(m, beat, hwState.currentDuration);
@@ -3149,6 +3704,7 @@ function hwInsertRestAt(m, beat) {
     hwRender();
 }
 function hwDeleteAt(m, beat) {
+    if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，不能删除', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
     hwState.measures[m].voices[v] = hwState.measures[m].voices[v].filter(nt => { const s = hwNoteSpan(nt); return !(s[0] <= beat && beat < s[1]); });
@@ -3855,6 +4411,25 @@ function hwOpenHomeworkEditor(questionText, exerciseIndex) {
     hwRenderQuestion();
     hwRender();
 }
+// 配和声题：把 MusicXML 里给出的旋律声部填进编辑器并锁定（学生只写其余声部）
+function hwApplyMelodyPrefill(parsed) {
+    const src = (parsed && parsed.measures) || [];
+    const hasS = src.some(m => (m.voices && m.voices.S || []).length);
+    const hasB = src.some(m => (m.voices && m.voices.B || []).length);
+    const lock = (!hasS && hasB) ? 'B' : 'S';   // 旋律在上谱表(常见)或下谱表(为低音配和声)
+    const measures = src.map(m => {
+        const mv = { S: [], A: [], T: [], B: [] };
+        mv[lock] = ((m.voices && m.voices[lock]) || []).slice();
+        return { voices: mv, chordLabels: [] };
+    });
+    hwState.measures = measures.length ? measures : [hwNewMeasure()];
+    if (typeof parsed.keyIndex === 'number') hwState.keyIndex = parsed.keyIndex;
+    if (parsed.timeSig) hwState.timeSig = parsed.timeSig;
+    hwState.lockVoice = lock;
+    hwState.currentVoice = lock === 'S' ? 'A' : 'S';
+    const timeSel = document.getElementById('hw-time-select');
+    if (timeSel) timeSel.value = hwState.timeSig;
+}
 // 打开和声分析答题界面：复用习题编辑器的谱例渲染 + 调标记/和弦标记 + 撤销/清空/导出/播放/检查
 function hwOpenAnalysisEditor(chapter, item, parsed) {
     if (!appState.userInfo.saved) { alert('请先保存学生信息'); return; }
@@ -3901,6 +4476,7 @@ function hwSetupHomeworkEvents() {
     });
     // 声部
     document.querySelectorAll('.voice-btn').forEach(btn => btn.addEventListener('click', () => {
+        if (hwVoiceLocked(btn.dataset.voice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
         hwState.currentVoice = btn.dataset.voice;
         hwState.tieStart = null;
         document.querySelectorAll('.voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
@@ -3964,6 +4540,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeChapterProgress();
     restoreLastUserInfo();
     loadProgress();
+    initChapterOverrides();
     activityStart();
     document.getElementById('school').value = appState.userInfo.school;
     document.getElementById('major-class').value = appState.userInfo.majorClass;
@@ -4089,6 +4666,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderZhengSanHub();
     updateAllClocks();
     hwSetupHomeworkEvents();
+    setupChapterEditEvents();
     if (document.getElementById('pianoKeyboard')) buildNewPiano();
     window.refreshPianoLayout = () => { buildNewPiano(); initSlidePlay(); };
 

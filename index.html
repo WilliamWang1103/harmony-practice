@@ -536,6 +536,12 @@
                 <input type="file" id="quiz-edit-img-file" accept="image/*">
                 <div id="quiz-edit-img-preview" class="quiz-edit-img-preview"></div>
             </div>
+            <div class="quiz-edit-row">
+                <label>乐谱 MusicXML（可选，替代题目图片；学生端自动渲染五线谱并识别调性）</label>
+                <input type="file" id="quiz-edit-xml-file" accept=".xml,.musicxml,.mxl">
+                <div id="quiz-edit-xml-status" class="quiz-edit-xml-status"></div>
+                <div id="quiz-edit-xml-preview" class="quiz-edit-xml-preview"></div>
+            </div>
             <div class="quiz-edit-row" id="quiz-edit-options-row">
                 <label>选项（每行一个，如：A.选项内容）</label>
                 <textarea id="quiz-edit-options" class="form-input" rows="3"
@@ -597,9 +603,36 @@
         </div>
     </div>
 
+    <!-- 教学内容编辑弹窗（仅任课教师） -->
+    <div id="chapter-edit-modal" class="quiz-edit-modal" style="display:none;">
+        <div class="quiz-edit-box chapter-edit-box">
+            <div class="quiz-edit-title" id="chapter-edit-title">✏️ 编辑教学内容</div>
+            <p class="chapter-edit-hint">
+                可直接修改文字，或插入图片 / MusicXML 谱例（自动渲染成五线谱）。<br>
+                保存后<b>本机立即生效</b>；点「⬇ 导出 chapter-data.js」并用它覆盖项目根目录同名文件、提交推送后，学生端才会同步。
+            </p>
+            <div class="chapter-edit-toolbar">
+                <button type="button" class="btn btn-small" data-add="heading">＋ 小标题</button>
+                <button type="button" class="btn btn-small" data-add="text">＋ 文字段落</button>
+                <button type="button" class="btn btn-small" data-add="image">＋ 图片</button>
+                <button type="button" class="btn btn-small" data-add="musicxml">＋ MusicXML 谱例</button>
+            </div>
+            <div id="chapter-edit-blocks" class="chapter-edit-blocks"></div>
+            <div class="quiz-edit-actions chapter-edit-actions">
+                <button type="button" class="btn" id="chapter-edit-export">⬇ 导出 chapter-data.js</button>
+                <button type="button" class="btn warning" id="chapter-edit-reset">恢复默认</button>
+                <button type="button" class="btn" id="chapter-edit-cancel">取消</button>
+                <button type="button" class="btn primary" id="chapter-edit-save">保存</button>
+            </div>
+        </div>
+    </div>
+    <input type="file" id="chapter-edit-img-input" accept="image/*" style="display:none;">
+    <input type="file" id="chapter-edit-xml-input" accept=".xml,.musicxml,.mxl" style="display:none;">
+
     <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.8.0/build/opensheetmusicdisplay.min.js"></script>
     <script src="lib/vexflow-min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="chapter-data.js"></script>
     <script src="app.js"></script>
     <script src="bank-data.js"></script>
     <script src="quiz.js"></script>
