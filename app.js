@@ -194,6 +194,52 @@ function addVexAccidentals(note, keys) {
         if (kp.accidental) note.addAccidental(i, new VF.Accidental(kp.accidental));
     });
 }
+// 画终止小节线（粗双线），避免不同 VexFlow 版本把 END 画成细线或画错位置
+function drawFinalDoubleBar(ctx, treble, bass) {
+    if (!ctx || !treble || !bass) return;
+    try {
+        const x = treble.getX() + treble.getWidth() - 2;
+        const y1 = treble.getYForLine(0);
+        const y2 = bass.getYForLine(4);
+        ctx.save();
+        ctx.setStrokeStyle('#000');
+        ctx.setLineWidth(1);
+        ctx.beginPath();
+        ctx.moveTo(x - 6, y1);
+        ctx.lineTo(x - 6, y2);
+        ctx.stroke();
+        ctx.setLineWidth(4);
+        ctx.beginPath();
+        ctx.moveTo(x, y1);
+        ctx.lineTo(x, y2);
+        ctx.stroke();
+        ctx.restore();
+    } catch (e) { }
+}
+// 按具体音符头位置画连线，避免 VexFlow Curve 在和弦上起止位置偏移
+function drawMusicXmlSlur(ctx, from, fromIdx, to, toIdx, orientation, color) {
+    if (!ctx || !from || !to) return;
+    const ys1 = from.getYs ? from.getYs() : [];
+    const ys2 = to.getYs ? to.getYs() : [];
+    const y1 = ys1[Math.max(0, Math.min(ys1.length - 1, fromIdx))];
+    const y2 = ys2[Math.max(0, Math.min(ys2.length - 1, toIdx))];
+    if (y1 == null || y2 == null) return;
+    const x1 = from.getAbsoluteX() + 5;
+    const x2 = to.getAbsoluteX() - 5;
+    if (x2 <= x1) return;
+    const under = orientation === 'under';
+    const dir = under ? 1 : -1;
+    const lift = Math.max(16, Math.min(42, Math.abs(x2 - x1) * 0.12));
+    const midX = (x1 + x2) / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x1, y1 + dir * 8);
+    ctx.bezierCurveTo(midX, y1 + dir * (8 + lift), midX, y2 + dir * (8 + lift), x2, y2 + dir * 8);
+    ctx.setLineWidth(2);
+    ctx.setStrokeStyle(color || '#333');
+    ctx.stroke();
+    ctx.restore();
+}
 // 时值 → 拍数（静态谱例用）
 function durToBeats(dur) { return { w: 4, h: 2, q: 1, '8': 0.5, '16': 0.25 }[dur] || 4; }
 function vexFlowReady() { return typeof Vex !== 'undefined' && !!Vex.Flow; }
@@ -393,30 +439,48 @@ function renderParsedMusicXml(container, parsed, opts) {
     const beats = parseInt(String(timeSig).split('/')[0], 10) || 4;
 
     const maxWidth = options.maxWidth || 1100;
-    const width = Math.max(Math.min((container.clientWidth || 0) - 10, maxWidth), 300);
+    let width = Math.max(Math.min((container.clientWidth || 0) - 10, maxWidth), 300);
     const staveX = 18;
+    // 4 小节以内按一行排版，给足逻辑宽度后再整体缩放到容器，避免最后一小节越过终止线
+    if (measures.length <= 4) {
+        const contentWidth = staveX + 78 + measures.reduce((s, m) => {
+            const maxN = Math.max(1, ['S', 'A', 'T', 'B'].reduce((n, v) => Math.max(n, (m.voices && m.voices[v] ? m.voices[v].length : 0)), 1));
+            return s + Math.max(160, 100 + 45 * maxN);
+        }, 0) + 30;
+        width = Math.max(width, contentWidth);
+    }
     const clefW = 78;
     const usable = width - staveX - 24;
-    const perSystem = Math.max(1, Math.min(measures.length, options.perSystem || Math.max(1, Math.round(usable / 200))));
+    // 4 小节以内强制放在同一行（尊重 Sibelius“使小节在一起”的常见需求）
+    const defaultPer = measures.length <= 4 ? measures.length : Math.max(1, Math.round(usable / 200));
+    const perSystem = Math.max(1, Math.min(measures.length, options.perSystem || defaultPer));
     const systems = [];
     for (let i = 0; i < measures.length; i += perSystem) systems.push({ start: i, end: Math.min(i + perSystem, measures.length) - 1 });
     const sysH = options.systemH || 200;
-    const height = systems.length * sysH + 16;
+    const height = systems.length * sysH + 38;
 
     container.innerHTML = '';
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(width, height);
     const ctx = renderer.getContext();
     const noteObjs = { S: {}, A: {}, T: {}, B: {} };
+    let finalTreble = null, finalBass = null;
+    const svgEl = container.querySelector('svg');
+    if (svgEl && width > Math.max(1, (container.clientWidth || 0))) {
+        svgEl.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+        svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        svgEl.style.width = '100%';
+        svgEl.style.height = 'auto';
+    }
 
     systems.forEach((sys, si) => {
-        const top = si * sysH + 12;
+        const top = si * sysH + 34;
         const noteArea = usable - clefW;
         const weights = [];
         for (let mi = sys.start; mi <= sys.end; mi++) {
             const m = measures[mi];
             const n = ['S', 'A', 'T', 'B'].reduce((acc, v) => Math.max(acc, (m.voices && m.voices[v] ? m.voices[v].length : 0)), 1);
-            weights.push(60 + 26 * n);
+            weights.push(80 + 45 * n);
         }
         const totalW = weights.reduce((a, b) => a + b, 0) || 1;
         let x = staveX;
@@ -429,9 +493,11 @@ function renderParsedMusicXml(container, parsed, opts) {
                 treble.addClef('treble').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
                 bass.addClef('bass').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
             }
-            treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
-            bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
+            const endType = mi === measures.length - 1 ? VF.Barline.type.BOLD_DOUBLE_RIGHT : VF.Barline.type.NONE;
+            treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(endType);
+            bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(endType);
             staves.push({ mi: mi, treble: treble, bass: bass });
+            if (mi === measures.length - 1) { finalTreble = treble; finalBass = bass; }
             x += mw;
         }
         staves.forEach((s, idx) => {
@@ -442,7 +508,9 @@ function renderParsedMusicXml(container, parsed, opts) {
                 new VF.StaveConnector(s.treble, s.bass).setType('singleLeft').setContext(ctx).draw();
             }
             const isLast = (s.mi === measures.length - 1);
-            new VF.StaveConnector(s.treble, s.bass).setType(isLast ? 'end' : 'singleRight').setContext(ctx).draw();
+            // 最后一小节用 stave 自带的 BOLD_DOUBLE_RIGHT；不要再画 'end' 连接线，
+            // 否则某些 VexFlow 版本会把粗终止线画到最后一小节开头。
+            if (!isLast) new VF.StaveConnector(s.treble, s.bass).setType('singleRight').setContext(ctx).draw();
         });
         staves.forEach(s => {
             const m = measures[s.mi];
@@ -459,14 +527,14 @@ function renderParsedMusicXml(container, parsed, opts) {
                     if (nt.rest || !keys.length) {
                         const rn = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: String(nt.dur) + 'r', clef: clef });
                         if (nt.fermata) {
-                            try { rn.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
+                            try { rn.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                         }
                         tickables.push(rn);
                     } else {
                         const sn = new VF.StaveNote({ keys: keys, duration: nt.dur, clef: clef });
                         addVexAccidentals(sn, keys);
                         if (nt.fermata) {
-                            try { sn.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
+                            try { sn.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                         }
                         sn.setStemDirection(stemDir);
                         tickables.push(sn);
@@ -494,11 +562,14 @@ function renderParsedMusicXml(container, parsed, opts) {
                 try {
                     const stave = s.treble;
                     const x1 = stave.getNoteStartX(), x2 = stave.getNoteEndX();
-                    const x = x1 + Math.max(0, Math.min(1, (t.beat || 0) / beats)) * (x2 - x1);
+                    let x = x1 + Math.max(0, Math.min(1, (t.beat || 0) / beats)) * (x2 - x1);
+                    const txt = String(t.text || '').trim();
+                    if (txt === '(') x -= 18;
+                    const ty = top - 8;
                     ctx.save();
-                    ctx.setFont('SimHei', 12);
-                    ctx.fillStyle = '#333';
-                    ctx.fillText(t.text, x, top - 5);
+                    ctx.setFont('SimHei', 24);
+                    ctx.fillStyle = '#000';
+                    ctx.fillText(txt, x, ty);
                     ctx.restore();
                 } catch (e) { }
             });
@@ -512,21 +583,29 @@ function renderParsedMusicXml(container, parsed, opts) {
         measures.forEach((m, mi) => {
             (m.voices[v] || []).slice().sort((a, b) => a.beat - b.beat).forEach(nt => {
                 const note = noteObjs[v][mi + ':' + nt.beat];
-                (nt.slurStarts || []).forEach(num => { pendingSlur[num] = note; });
-                (nt.slurStops || []).forEach(num => {
-                    const from = pendingSlur[num];
-                    if (from && note && from !== note) {
-                        try {
-                            new VF.Curve(from, note, { cps: [{ x: 0, y: 0 }, { x: 0, y: 0 }], thickness: 2 }).setContext(ctx).draw();
-                        } catch (e) { }
-                    }
-                    delete pendingSlur[num];
+                const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : []));
+                const idxOf = pitch => {
+                    if (!pitch) return 0;
+                    const vx = hwMusicXmlPitchToVex(pitch);
+                    const i = keys.indexOf(vx);
+                    return i >= 0 ? i : 0;
+                };
+                (nt.slurStarts || []).forEach(raw => {
+                    const info = (typeof raw === 'object' && raw) ? raw : { num: raw, pitch: nt.pitch, orientation: 'over' };
+                    pendingSlur[info.num] = { note: note, idx: idxOf(info.pitch), orientation: info.orientation };
+                });
+                (nt.slurStops || []).forEach(raw => {
+                    const info = (typeof raw === 'object' && raw) ? raw : { num: raw, pitch: nt.pitch, orientation: 'over' };
+                    const from = pendingSlur[info.num];
+                    if (from && note) drawMusicXmlSlur(ctx, from.note, from.idx, note, idxOf(info.pitch), info.orientation || from.orientation);
+                    delete pendingSlur[info.num];
                 });
                 if (nt.pitch) {
-                    if ((nt.tieStarts || []).length) pendingTie[nt.pitch] = note;
+                    const idx = idxOf(nt.pitch);
+                    if ((nt.tieStarts || []).length) pendingTie[nt.pitch] = { note: note, idx: idx };
                     if ((nt.tieStops || []).length && pendingTie[nt.pitch] && note) {
                         try {
-                            new VF.StaveTie({ first_note: pendingTie[nt.pitch], last_note: note, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
+                            new VF.StaveTie({ first_note: pendingTie[nt.pitch].note, last_note: note, first_indices: [pendingTie[nt.pitch].idx], last_indices: [idx] }).setContext(ctx).draw();
                         } catch (e) { }
                         delete pendingTie[nt.pitch];
                     }
@@ -534,6 +613,7 @@ function renderParsedMusicXml(container, parsed, opts) {
             });
         });
     });
+    drawFinalDoubleBar(ctx, finalTreble, finalBass);
 }
 
 // MusicXML 文本加载：既支持内联 XML 文本，也支持 musicxml/xxx.musicxml 路径
@@ -1287,10 +1367,16 @@ function parseMeasureEvents(measureEl, state) {
         }
         if (el.tagName === 'direction') {
             const staff = parseInt(el.querySelector('staff')?.textContent || '1', 10);
+            const offset = parseInt(el.querySelector('offset')?.textContent || '0', 10);
             const words = Array.from(el.querySelectorAll('direction-type words')).map(w => w.textContent).join('');
             const dynamics = Array.from(el.querySelectorAll('direction-type dynamics')).map(w => w.textContent).join('');
             const text = (words + (dynamics ? ' ' + dynamics : '')).trim();
-            if (text) m.texts.push({ beat: Math.round(cursor / divisions * 100) / 100, text, staff });
+            if (text) {
+                const beat = Math.round((cursor + offset) / divisions * 100) / 100;
+                const last = m.texts[m.texts.length - 1];
+                if (last && last.staff === staff && Math.abs(last.beat - beat) < 0.01) last.text += text;
+                else m.texts.push({ beat, text, staff });
+            }
             return;
         }
         if (el.tagName !== 'note') return;
@@ -1319,8 +1405,9 @@ function parseMeasureEvents(measureEl, state) {
         const slurStarts = [], slurStops = [];
         el.querySelectorAll('notations slur').forEach(s => {
             const num = s.getAttribute('number') || '1';
-            if (s.getAttribute('type') === 'start') slurStarts.push(num);
-            else if (s.getAttribute('type') === 'stop') slurStops.push(num);
+            const info = { num, pitch, orientation: s.getAttribute('orientation') || 'over' };
+            if (s.getAttribute('type') === 'start') slurStarts.push(info);
+            else if (s.getAttribute('type') === 'stop') slurStops.push(info);
         });
         const tieTypes = new Set();
         el.querySelectorAll('tie, notations tied').forEach(t => {
@@ -1372,6 +1459,8 @@ function parseMeasureEvents(measureEl, state) {
             });
         });
     });
+    const barStyle = measureEl.querySelector(':scope > barline bar-style') || measureEl.querySelector('barline bar-style');
+    if (barStyle) m.barStyle = barStyle.textContent.trim();
     return m;
 }
 
@@ -1387,7 +1476,8 @@ function parseMusicXmlToMeasures(xmlText) {
         parseMeasureAttributes(measureEl, state);
         measures.push(parseMeasureEvents(measureEl, state));
     });
-    return { measures, keyIndex: state.keyIndex, timeSig: state.timeSig };
+    const last = measures[measures.length - 1];
+    return { measures, keyIndex: state.keyIndex, timeSig: state.timeSig, endBarStyle: last ? last.barStyle : '' };
 }
 // 从解析结果提取连音线（供编辑器 hwState.ties 使用）
 function hwTiesFromParsed(parsed) {
@@ -3799,7 +3889,7 @@ function hwComputeSystems(perSystem) {
     return systems;
 }
 function hwMeasureNoteCount(mi) { let n = 0; HW_VOICES.forEach(v => { n = Math.max(n, (hwState.measures[mi].voices[v] || []).length); }); return n; }
-function hwNaturalMeasureWidth(mi) { return 60 + 20 * hwMeasureNoteCount(mi); }
+function hwNaturalMeasureWidth(mi) { return 80 + 35 * hwMeasureNoteCount(mi); }
 function hwRestDuration(dur) { return dur + 'r'; }
 
 function hwRender() {
@@ -3833,6 +3923,7 @@ function hwRender() {
     const ctx = renderer.getContext();
     hwState.ui.systems = []; hwState.ui.measureGeom = []; hwState.ui.width = effWidth;
     const noteObjs = { S: {}, A: {}, T: {}, B: {} };
+    let finalTreble = null, finalBass = null;
     const beamsToDraw = [];
 
     systems.forEach((sys, r) => {
@@ -3857,9 +3948,11 @@ function hwRender() {
                 treble.addClef('treble').addKeySignature(keySpec).addTimeSignature(hwState.timeSig);
                 bass.addClef('bass').addKeySignature(keySpec).addTimeSignature(hwState.timeSig);
             }
-            treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
-            bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
+            const endType = mi === hwState.measures.length - 1 ? VF.Barline.type.BOLD_DOUBLE_RIGHT : VF.Barline.type.NONE;
+            treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(endType);
+            bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(endType);
             staves.push({ mi: mi, treble: treble, bass: bass });
+            if (mi === hwState.measures.length - 1) { finalTreble = treble; finalBass = bass; }
             x += mWidth;
         }
 
@@ -3871,8 +3964,11 @@ function hwRender() {
                 new VF.StaveConnector(s.treble, s.bass).setType('singleLeft').setContext(ctx).draw();
             }
             const isLast = (s.mi === hwState.measures.length - 1);
-            const rightType = isLast ? hwState.endBarType : (hwState.measureBarTypes[s.mi] || 'singleRight');
-            new VF.StaveConnector(s.treble, s.bass).setType(rightType).setContext(ctx).draw();
+            // 最后一小节只靠 stave 的 BOLD_DOUBLE_RIGHT 终止线，避免粗线跑到开头
+            if (!isLast) {
+                const rightType = hwState.measureBarTypes[s.mi] || 'singleRight';
+                new VF.StaveConnector(s.treble, s.bass).setType(rightType).setContext(ctx).draw();
+            }
         });
         staves.forEach(s => {
             const mi = s.mi;
@@ -3923,7 +4019,7 @@ function hwRender() {
                         if (!nt.tuplet) beamNotes[v].push(note);
                     }
                     if (nt.fermata) {
-                        try { note.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
+                        try { note.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                     }
                     voice.addTickable(note);
                     if (!nt.rest && !nt.tuplet) noteObjs[v][mi + ':' + nt.beat] = note;
@@ -3960,15 +4056,22 @@ function hwRender() {
         hwState.measures.forEach((m, mi) => {
             (m.voices[v] || []).slice().sort((a, b) => a.beat - b.beat).forEach(nt => {
                 const note = noteObjs[v][mi + ':' + nt.beat];
-                (nt.slurStarts || []).forEach(num => { pending[num] = note; });
-                (nt.slurStops || []).forEach(num => {
-                    const from = pending[num];
-                    if (from && note && from !== note) {
-                        try {
-                            new VF.Curve(from, note, { cps: [{ x: 0, y: 0 }, { x: 0, y: 0 }], thickness: 2 }).setContext(ctx).draw();
-                        } catch (e) { }
-                    }
-                    delete pending[num];
+                const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : []));
+                const idxOf = pitch => {
+                    if (!pitch) return 0;
+                    const vx = hwMusicXmlPitchToVex(pitch);
+                    const i = keys.indexOf(vx);
+                    return i >= 0 ? i : 0;
+                };
+                (nt.slurStarts || []).forEach(raw => {
+                    const info = (typeof raw === 'object' && raw) ? raw : { num: raw, pitch: nt.pitch, orientation: 'over' };
+                    pending[info.num] = { note: note, idx: idxOf(info.pitch), orientation: info.orientation };
+                });
+                (nt.slurStops || []).forEach(raw => {
+                    const info = (typeof raw === 'object' && raw) ? raw : { num: raw, pitch: nt.pitch, orientation: 'over' };
+                    const from = pending[info.num];
+                    if (from && note) drawMusicXmlSlur(ctx, from.note, from.idx, note, idxOf(info.pitch), info.orientation || from.orientation);
+                    delete pending[info.num];
                 });
             });
         });
@@ -3981,22 +4084,32 @@ function hwRender() {
             if (!g) return;
             try {
                 const idx = Math.max(0, Math.min((g.beatXs || []).length - 1, Math.round((t.beat || 0) * 4)));
-                const x = (g.beatXs && g.beatXs[idx]) || (g.x1 + 8);
+                let x = (g.beatXs && g.beatXs[idx]) || (g.x1 + 8);
+                const txt = String(t.text || '').trim();
+                if (txt === '(') x -= 18;
+                const ty = g.sysTop + 4;
                 ctx.save();
-                ctx.setFont('SimHei', 12);
-                ctx.fillStyle = '#333';
-                ctx.fillText(t.text, x, g.sysTop + 2);
+                ctx.setFont('SimHei', 24);
+                ctx.fillStyle = '#000';
+                ctx.fillText(txt, x, ty);
                 ctx.restore();
             } catch (e) { }
         });
     });
 
     beamsToDraw.forEach(b => b.setContext(ctx).draw());
+    drawFinalDoubleBar(ctx, finalTreble, finalBass);
 
     hwState.ui.svg = container.querySelector('svg');
     // 大屏等比放大：给 SVG 补 viewBox 并撑满容器宽度，谱面整体变大；
     // hwSvgPoint 会用 rect.width / baseVal.width 自动换算点击坐标
     if (hwState.ui.svg && layoutScale > 1 && effWidth <= width + 1) {
+        hwState.ui.svg.setAttribute('viewBox', '0 0 ' + effWidth + ' ' + height);
+        hwState.ui.svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        hwState.ui.svg.style.width = '100%';
+        hwState.ui.svg.style.height = 'auto';
+    } else if (hwState.ui.svg && effWidth > width + 1) {
+        // 小屏/4 小节强制一行时整体缩小到容器宽度，避免越出终止线
         hwState.ui.svg.setAttribute('viewBox', '0 0 ' + effWidth + ' ' + height);
         hwState.ui.svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
         hwState.ui.svg.style.width = '100%';
