@@ -770,6 +770,7 @@ const Quiz = (function () {
 
     // ==================== 答题流程 ====================
     function quizStart(chapterId) {
+        if (typeof initAudio === 'function') initAudio(); // 提前开始加载钢琴采样
         const qs = bank.filter(q => Number(q.chapter) === Number(chapterId));
         if (!qs.length) { alert('该章节暂无题目'); return; }
         // 按答题卡顺序（题型分组 + 组内题库原顺序）作答，不打乱
@@ -1084,16 +1085,20 @@ const Quiz = (function () {
             // 和弦数量固定：10 分 = 调 2 + 每和弦(音 3 + 标记 1) × 2，故 N = (总分-2)/4；多余标记不参与计分
             const chordN = Math.max(1, Math.round((full - 2) / 4));
             const chords = results.slice().sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0))).slice(0, chordN);
-            const expectedKey = quizDeriveKeyIndex(q.text);
-            let score = 0;
-            if (expectedKey >= 0) { if (keyIndex === expectedKey) score += 2; } else { score += 2; }
+            // 与配和声题一致：优先使用老师录入/ MusicXML 解析出的调，再退回题干推导
+            const expectedKey = quizExpectedKeyIndex(q);
+            // 每个和弦的分值按题目总分动态均摊，避免非 10 分题最后 1 分永远拿不到
+            const perChord = (full - 2) / chordN;
+            const labelPoints = Math.min(1, perChord);
+            const notePoints = Math.max(0, perChord - labelPoints);
+            let score = (expectedKey >= 0) ? (keyIndex === expectedKey ? 2 : 0) : 2;
             chords.forEach(r => {
                 const errors = r.errors || [];
                 if (errors.indexOf('该拍位四声部不完整') >= 0 || errors.indexOf('无法识别为和弦') >= 0) return;
                 const labelOk = errors.indexOf('标记与和弦不符') < 0;
-                if (labelOk) score += 1;                    // 和弦标记 1 分
+                if (labelOk) score += labelPoints;                    // 和弦标记分
                 const noteRaw = Math.max(0, (Number(r.score) || 0) - (labelOk ? 1 : 0));
-                score += Math.min(3, noteRaw);              // 其他声部音（A/T/B）每音 1 分，共 3 分
+                score += notePoints * Math.min(1, noteRaw / 3);        // 其他声部音（A/T/B）
             });
             return Math.min(full, Math.round(score * 10) / 10);
         }
@@ -1171,6 +1176,11 @@ const Quiz = (function () {
     }
 
     // ==================== 评分与结果 ====================
+    function quizNormAnswer(v) {
+        if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+        return String(v == null ? '' : v).trim().toUpperCase();
+    }
+
     function quizComputeResult() {
         const typeScores = {};
         let totalScore = 0, correct = 0;
@@ -1178,12 +1188,14 @@ const Quiz = (function () {
             const ans = session.answers[q.id];
             if (!typeScores[q.type]) typeScores[q.type] = { total: 0, got: 0, correct: 0, cnt: 0 };
             const ts = typeScores[q.type];
-            ts.total += q.score;
             ts.cnt += 1;
+            let questionTotal = q.score;
 
             let got = 0, isCorrect = false;
             if (q.type === 'choice' || q.type === 'judge') {
-                isCorrect = (ans === q.answer);
+                const a = quizNormAnswer(ans);
+                const c = quizNormAnswer(q.answer);
+                isCorrect = a !== '' && a === c;
                 got = isCorrect ? q.score : 0;
             } else if (q.type === 'link' || q.type === 'harmonize') {
                 got = quizScoreSubjective(q, ans);
@@ -1222,7 +1234,10 @@ const Quiz = (function () {
 
                 got = Math.round(got * 10) / 10;
                 isCorrect = full > 0 && got >= full * 0.999;
+                // 分析题实际可评的“满分量”以题目里真正有标准答案的空为准
+                if (full > 0) questionTotal = full;
             }
+            ts.total += questionTotal;
             ts.got += got;
             if (isCorrect) { ts.correct += 1; correct++; }
         });
@@ -2037,7 +2052,18 @@ const Quiz = (function () {
 
     return {
         loadBank, importFromFiles, openManage, openStudentQuiz,
-        bank: () => bank
+        bank: () => bank,
+        // 自动化回归用（不参与界面逻辑）
+        __test: {
+            makeQuestion,
+            quizScoreSubjective,
+            quizComputeResult,
+            quizNormAnswer,
+            quizDeriveKeyIndex,
+            quizExpectedKeyIndex,
+            setSession: s => { session = s; },
+            getSession: () => session
+        }
     };
 })();
 

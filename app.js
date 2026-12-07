@@ -3064,15 +3064,106 @@ function updateRangeLevelsUI() {
 // ==================== 音频系统（Web Audio 钢琴音色，参考 APP_WebPiano） ====================
 const NOTE_SEMIS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
+// 真实钢琴采样（从听音 app 复制 samples/piano，MusyngKite 开源采样）
+const pianoSamples = {};          // MIDI -> AudioBuffer
+let pianoSamplesLoading = false;
+let pianoSamplesReady = false;
+const PIANO_SAMPLE_PATH = 'samples/piano/';
+// 采样文件覆盖 C3–C6 半音；黑键用降号命名（Db/Eb/Gb/Ab/Bb）
+const PIANO_SAMPLE_NOTES = (function () {
+    const out = [];
+    const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+    for (let oct = 3; oct <= 5; oct++) names.forEach(n => out.push(n + oct));
+    out.push('C6');
+    return out;
+})();
+
+function midiFromNoteName(note) {
+    if (!note) return null;
+    const m = String(note).match(/^([A-G])([#b]?)(-?\d+)$/);
+    if (!m) return null;
+    const semis = (NOTE_SEMIS[m[1]] || 0) + (m[2] === '#' ? 1 : (m[2] === 'b' ? -1 : 0));
+    return (parseInt(m[3], 10) + 1) * 12 + semis;
+}
+
+function loadPianoSamples() {
+    if (pianoSamplesLoading || pianoSamplesReady) return;
+    if (!audioCtx || typeof fetch !== 'function') return;
+    pianoSamplesLoading = true;
+    let pending = PIANO_SAMPLE_NOTES.length;
+    PIANO_SAMPLE_NOTES.forEach(name => {
+        const midi = midiFromNoteName(name);
+        fetch(PIANO_SAMPLE_PATH + name + '.mp3')
+            .then(res => {
+                if (!res.ok) throw new Error('missing ' + name);
+                return res.arrayBuffer();
+            })
+            .then(buf => audioCtx.decodeAudioData(buf))
+            .then(audioBuf => { if (midi != null) pianoSamples[midi] = audioBuf; })
+            .catch(() => { /* 单个采样失败忽略，走合成兜底 */ })
+            .finally(() => {
+                if (--pending === 0) {
+                    pianoSamplesLoading = false;
+                    pianoSamplesReady = Object.keys(pianoSamples).length > 0;
+                    console.log(`🎹 和声 app 钢琴采样就绪：${Object.keys(pianoSamples).length}/${PIANO_SAMPLE_NOTES.length}`);
+                }
+            });
+    });
+}
+
+function findNearestPianoSample(midi) {
+    let bestMidi = null, bestDist = Infinity;
+    Object.keys(pianoSamples).forEach(k => {
+        const sm = Number(k);
+        const d = Math.abs(sm - midi);
+        if (d < bestDist) { bestDist = d; bestMidi = sm; }
+    });
+    return bestMidi == null ? null : { midi: bestMidi, dist: bestDist };
+}
+
+function playSampleNote(note, dur, volume) {
+    if (!pianoSamplesReady) return false;
+    const midi = midiFromNoteName(note);
+    if (midi == null) return false;
+    const nearest = findNearestPianoSample(midi);
+    if (!nearest || nearest.dist > 12) return false; // 超过八度用合成，避免变调失真
+    const buf = pianoSamples[nearest.midi];
+    if (!buf) return false;
+
+    dur = dur || 1.2;
+    const peak = Math.min(1, (volume != null ? volume : 1) * 0.85);
+    const now = audioCtx.currentTime;
+    const end = now + dur;
+    const src = audioCtx.createBufferSource();
+    const gain = audioCtx.createGain();
+    src.buffer = buf;
+    src.playbackRate.value = Math.pow(2, (midi - nearest.midi) / 12);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.005);
+    gain.gain.setValueAtTime(peak, Math.max(now + 0.005, end - 0.12));
+    gain.gain.exponentialRampToValueAtTime(0.001, end);
+    src.connect(gain);
+    gain.connect(audioCtx.destination);
+    src.start(now);
+    try { src.stop(end + 0.05); } catch (e) { }
+    src.onended = () => {
+        try { src.disconnect(); } catch (e) { }
+        try { gain.disconnect(); } catch (e) { }
+    };
+    return true;
+}
+
 function initAudio() {
     if (audioCtx) {
         if (audioCtx.state === 'suspended') audioCtx.resume();
+        loadPianoSamples();
         return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) { console.warn('当前环境不支持 Web Audio'); return; }
     audioCtx = new AC();
     appState.audioInitialized = true;
+    loadPianoSamples();
 }
 
 // 'C4' / 'C#4' / 'Bb4' -> 频率（Hz）
@@ -3088,10 +3179,12 @@ function freqOfNote(note) {
 function playPianoNote(note, dur, volume) {
     initAudio();
     if (!audioCtx) return;
-    const freq = freqOfNote(note);
-    if (!freq) return;
     dur = dur || 1.2;
     volume = (volume != null ? volume : 1.0);
+    // 优先真实钢琴采样；采样未就绪/超出范围时走下方合成兜底
+    if (playSampleNote(note, dur, volume)) return;
+    const freq = freqOfNote(note);
+    if (!freq) return;
     const now = audioCtx.currentTime;
     const master = audioCtx.createGain();
     master.gain.value = volume;
