@@ -870,7 +870,8 @@ body {
     border-radius: 16px;
     padding: 6px 6px 8px;
     min-width: fit-content;
-    height: 170px;
+    /* 高度跟着琴键自适应，避免琴键缩短后画布仍保留旧高度，出现上方空白 */
+    height: auto;
 }
 
 .white-key {
