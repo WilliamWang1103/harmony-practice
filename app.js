@@ -407,6 +407,7 @@ function renderParsedMusicXml(container, parsed, opts) {
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(width, height);
     const ctx = renderer.getContext();
+    const noteObjs = { S: {}, A: {}, T: {}, B: {} };
 
     systems.forEach((sys, si) => {
         const top = si * sysH + 12;
@@ -454,14 +455,22 @@ function renderParsedMusicXml(container, parsed, opts) {
                     const gap = Math.round((nt.beat - cursor) * 100) / 100;
                     if (gap > 0.01) tickables.push(new VF.GhostNote(musicXmlPadDur(gap)));
                     const d = musicXmlDurBeats(nt.dur);
-                    if (nt.rest || !nt.pitch) {
-                        tickables.push(new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: String(nt.dur) + 'r', clef: clef }));
+                    const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
+                    if (nt.rest || !keys.length) {
+                        const rn = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: String(nt.dur) + 'r', clef: clef });
+                        if (nt.fermata) {
+                            try { rn.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
+                        }
+                        tickables.push(rn);
                     } else {
-                        const keys = [nt.pitch];
                         const sn = new VF.StaveNote({ keys: keys, duration: nt.dur, clef: clef });
                         addVexAccidentals(sn, keys);
+                        if (nt.fermata) {
+                            try { sn.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
+                        }
                         sn.setStemDirection(stemDir);
                         tickables.push(sn);
+                        noteObjs[voiceKey][s.mi + ':' + nt.beat] = sn;
                     }
                     cursor = nt.beat + d;
                 });
@@ -480,6 +489,49 @@ function renderParsedMusicXml(container, parsed, opts) {
                 new VF.Formatter().joinVoices(bassVoices).format(bassVoices, justify);
                 bassVoices.forEach(v => v.draw(ctx, s.bass));
             }
+            // 方向文字：画在该小节上方
+            (m.texts || []).forEach(t => {
+                try {
+                    const stave = s.treble;
+                    const x1 = stave.getNoteStartX(), x2 = stave.getNoteEndX();
+                    const x = x1 + Math.max(0, Math.min(1, (t.beat || 0) / beats)) * (x2 - x1);
+                    ctx.save();
+                    ctx.setFont('SimHei', 12);
+                    ctx.fillStyle = '#333';
+                    ctx.fillText(t.text, x, top - 5);
+                    ctx.restore();
+                } catch (e) { }
+            });
+        });
+    });
+
+    // 连线、连音线（跨小节也能接上）
+    ['S', 'A', 'T', 'B'].forEach(v => {
+        const pendingSlur = {};
+        const pendingTie = {};
+        measures.forEach((m, mi) => {
+            (m.voices[v] || []).slice().sort((a, b) => a.beat - b.beat).forEach(nt => {
+                const note = noteObjs[v][mi + ':' + nt.beat];
+                (nt.slurStarts || []).forEach(num => { pendingSlur[num] = note; });
+                (nt.slurStops || []).forEach(num => {
+                    const from = pendingSlur[num];
+                    if (from && note && from !== note) {
+                        try {
+                            new VF.Curve(from, note, { cps: [{ x: 0, y: 0 }, { x: 0, y: 0 }], thickness: 2 }).setContext(ctx).draw();
+                        } catch (e) { }
+                    }
+                    delete pendingSlur[num];
+                });
+                if (nt.pitch) {
+                    if ((nt.tieStarts || []).length) pendingTie[nt.pitch] = note;
+                    if ((nt.tieStops || []).length && pendingTie[nt.pitch] && note) {
+                        try {
+                            new VF.StaveTie({ first_note: pendingTie[nt.pitch], last_note: note, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
+                        } catch (e) { }
+                        delete pendingTie[nt.pitch];
+                    }
+                }
+            });
         });
     });
 }
@@ -1201,71 +1253,159 @@ function hwMusicXmlPitchToVex(pitch) {
     if (!m) return null;
     return m[1].toLowerCase() + (m[2] || '') + '/' + m[3];
 }
-function parseMusicXmlToMeasures(xmlText) {
-    const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-    const firstAttr = doc.querySelector('attributes');
-    const fifths = parseInt(firstAttr?.querySelector('key fifths')?.textContent || '0', 10);
-    const mode = firstAttr?.querySelector('key mode')?.textContent || 'major';
-    const beats = parseInt(firstAttr?.querySelector('time beats')?.textContent || '4', 10);
-    const beatType = parseInt(firstAttr?.querySelector('time beat-type')?.textContent || '4', 10);
-    const divisions = parseInt(firstAttr?.querySelector('divisions')?.textContent || '256', 10);
-    const keyIndex = hwKeyIndexFromFifths(fifths, mode);
-    const timeSig = beats + '/' + beatType;
-    const unitPerBeat = divisions || 256;
+function parseMeasureAttributes(measureEl, state) {
+    const attrs = measureEl.querySelector(':scope > attributes') || measureEl.querySelector('attributes');
+    if (!attrs) return;
+    const d = parseInt(attrs.querySelector('divisions')?.textContent || '', 10);
+    if (d > 0) state.divisions = d;
+    const b = parseInt(attrs.querySelector('time beats')?.textContent || '', 10);
+    const bt = parseInt(attrs.querySelector('time beat-type')?.textContent || '', 10);
+    if (b > 0 && bt > 0) state.timeSig = b + '/' + bt;
+    const fifthsEl = attrs.querySelector('key fifths');
+    if (fifthsEl) {
+        const mode = attrs.querySelector('key mode')?.textContent || 'major';
+        state.keyIndex = hwKeyIndexFromFifths(parseInt(fifthsEl.textContent || '0', 10), mode);
+    }
+}
 
-    const measures = [];
-    doc.querySelectorAll('measure').forEach(measureEl => {
-        const m = { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [] };
-        const staffNotes = { 1: [], 2: [] };
-        measureEl.querySelectorAll('note').forEach(noteEl => {
-            const staff = parseInt(noteEl.querySelector('staff')?.textContent || '1', 10);
-            const pitchEl = noteEl.querySelector('pitch');
-            const rest = !!noteEl.querySelector('rest');
-            const durUnits = parseInt(noteEl.querySelector('duration')?.textContent || '0', 10);
-            const chord = !!noteEl.querySelector('chord');
-            let pitch = null;
-            if (pitchEl) {
-                const step = pitchEl.querySelector('step')?.textContent || 'C';
-                const octave = pitchEl.querySelector('octave')?.textContent || '4';
-                const alter = pitchEl.querySelector('alter')?.textContent;
-                let acc = '';
-                if (alter === '1') acc = '#';
-                else if (alter === '-1') acc = 'b';
-                else if (alter === '-2') acc = 'bb';
-                else if (alter === '2') acc = '##';
-                pitch = step + acc + octave;
-            }
-            staffNotes[staff].push({ pitch, rest, durUnits, chord });
+function parseMeasureEvents(measureEl, state) {
+    const divisions = state.divisions || 1;
+    const m = { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] };
+    const events = [];
+    let cursor = 0, lastStart = 0;
+
+    Array.from(measureEl.children).forEach(el => {
+        if (el.tagName === 'backup') {
+            cursor -= parseInt(el.querySelector('duration')?.textContent || '0', 10);
+            lastStart = cursor;
+            return;
+        }
+        if (el.tagName === 'forward') {
+            cursor += parseInt(el.querySelector('duration')?.textContent || '0', 10);
+            lastStart = cursor;
+            return;
+        }
+        if (el.tagName === 'direction') {
+            const staff = parseInt(el.querySelector('staff')?.textContent || '1', 10);
+            const words = Array.from(el.querySelectorAll('direction-type words')).map(w => w.textContent).join('');
+            const dynamics = Array.from(el.querySelectorAll('direction-type dynamics')).map(w => w.textContent).join('');
+            const text = (words + (dynamics ? ' ' + dynamics : '')).trim();
+            if (text) m.texts.push({ beat: Math.round(cursor / divisions * 100) / 100, text, staff });
+            return;
+        }
+        if (el.tagName !== 'note') return;
+
+        const dur = parseInt(el.querySelector('duration')?.textContent || '0', 10);
+        const isChord = !!el.querySelector(':scope > chord');
+        const start = isChord ? lastStart : cursor;
+        if (!isChord) { lastStart = start; cursor += dur; }
+        const staff = parseInt(el.querySelector('staff')?.textContent || '1', 10);
+        const voice = el.querySelector('voice')?.textContent || '1';
+        const rest = !!el.querySelector('rest');
+        const pitchEl = el.querySelector('pitch');
+        let pitch = null;
+        if (pitchEl) {
+            const step = pitchEl.querySelector('step')?.textContent || 'C';
+            const octave = pitchEl.querySelector('octave')?.textContent || '4';
+            const alter = pitchEl.querySelector('alter')?.textContent;
+            let acc = '';
+            if (alter === '1') acc = '#';
+            else if (alter === '-1') acc = 'b';
+            else if (alter === '-2') acc = 'bb';
+            else if (alter === '2') acc = '##';
+            pitch = step + acc + octave;
+        }
+
+        const slurStarts = [], slurStops = [];
+        el.querySelectorAll('notations slur').forEach(s => {
+            const num = s.getAttribute('number') || '1';
+            if (s.getAttribute('type') === 'start') slurStarts.push(num);
+            else if (s.getAttribute('type') === 'stop') slurStops.push(num);
         });
+        const tieTypes = new Set();
+        el.querySelectorAll('tie, notations tied').forEach(t => {
+            const ty = t.getAttribute('type');
+            if (ty) tieTypes.add(ty);
+        });
+        const fermata = !!el.querySelector('notations fermata');
+        const lyric = el.querySelector('lyric text')?.textContent || '';
 
-        const staffChords = { 1: [], 2: [] };
-        [1, 2].forEach(staff => {
-            let beat = 0;
-            staffNotes[staff].forEach(n => {
-                if (n.chord && staffChords[staff].length) {
-                    staffChords[staff][staffChords[staff].length - 1].notes.push(n);
-                } else {
-                    staffChords[staff].push({ beat: Math.round(beat * 4) / 4, notes: [n], dur: hwDurFromUnits(n.durUnits, divisions) });
-                }
-                if (!n.chord) beat += n.durUnits / unitPerBeat;
+        let ev = events.find(e => e.staff === staff && e.voice === voice && e.start === start);
+        if (!ev) {
+            ev = { staff, voice, start, dur, notes: [], rest: false, slurStarts: [], slurStops: [], tieStarts: [], tieStops: [], fermata: false, lyric: '' };
+            events.push(ev);
+        }
+        if (rest) ev.rest = true;
+        if (pitch) ev.notes.push({ pitch });
+        ev.slurStarts.push(...slurStarts);
+        ev.slurStops.push(...slurStops);
+        if (tieTypes.has('start')) ev.tieStarts.push('1');
+        if (tieTypes.has('stop')) ev.tieStops.push('1');
+        if (fermata) ev.fermata = true;
+        if (lyric) ev.lyric = lyric;
+    });
+
+    // 每谱表最多取两条声部线：上谱表 S/A，下谱表 T/B；同拍多个音保留为和弦音
+    const staffTargets = { 1: ['S', 'A'], 2: ['T', 'B'] };
+    [1, 2].forEach(staff => {
+        const staffEvents = events.filter(e => e.staff === staff);
+        const voiceNums = Array.from(new Set(staffEvents.map(e => e.voice))).sort((a, b) => Number(a) - Number(b));
+        voiceNums.slice(0, 2).forEach((voiceNum, idx) => {
+            const target = staffTargets[staff][idx];
+            staffEvents.filter(e => e.voice === voiceNum).sort((a, b) => a.start - b.start).forEach(e => {
+                const rawPitches = e.notes.map(n => n.pitch).filter(Boolean);
+                rawPitches.sort((a, b) => (noteToMidi(a) || 0) - (noteToMidi(b) || 0));
+                const pitches = rawPitches.map(hwMusicXmlPitchToVex).filter(Boolean);
+                m.voices[target].push({
+                    beat: Math.round(e.start / divisions * 100) / 100,
+                    dur: hwDurFromUnits(e.dur, divisions),
+                    pitch: pitches[0] || null,
+                    pitches,
+                    rest: !!e.rest,
+                    slurStarts: e.slurStarts,
+                    slurStops: e.slurStops,
+                    tieStarts: e.tieStarts,
+                    tieStops: e.tieStops,
+                    fermata: e.fermata,
+                    lyric: e.lyric || ''
+                });
             });
         });
-
-        const chordCount = Math.max(staffChords[1].length, staffChords[2].length);
-        for (let ci = 0; ci < chordCount; ci++) {
-            const c1 = staffChords[1][ci], c2 = staffChords[2][ci];
-            const beat = c1 ? c1.beat : (c2 ? c2.beat : 0);
-            const dur = c1 ? c1.dur : (c2 ? c2.dur : 'q');
-            const p1 = (c1?.notes || []).filter(n => n.pitch).map(n => n.pitch).sort((a, b) => noteToMidi(b) - noteToMidi(a));
-            const p2 = (c2?.notes || []).filter(n => n.pitch).map(n => n.pitch).sort((a, b) => noteToMidi(b) - noteToMidi(a));
-            if (p1[0]) m.voices.S.push({ pitch: hwMusicXmlPitchToVex(p1[0]), dur, beat });
-            if (p1[1]) m.voices.A.push({ pitch: hwMusicXmlPitchToVex(p1[1]), dur, beat });
-            if (p2[0]) m.voices.T.push({ pitch: hwMusicXmlPitchToVex(p2[0]), dur, beat });
-            if (p2[1]) m.voices.B.push({ pitch: hwMusicXmlPitchToVex(p2[1]), dur, beat });
-        }
-        measures.push(m);
     });
-    return { measures, keyIndex, timeSig };
+    return m;
+}
+
+function parseMusicXmlToMeasures(xmlText) {
+    const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+    const part = doc.querySelector('part') || doc;
+    const state = { divisions: 1, timeSig: '4/4', keyIndex: 0 };
+    const measures = [];
+    const measureEls = part.querySelectorAll(':scope > measure').length
+        ? part.querySelectorAll(':scope > measure')
+        : part.querySelectorAll('measure');
+    measureEls.forEach(measureEl => {
+        parseMeasureAttributes(measureEl, state);
+        measures.push(parseMeasureEvents(measureEl, state));
+    });
+    return { measures, keyIndex: state.keyIndex, timeSig: state.timeSig };
+}
+// 从解析结果提取连音线（供编辑器 hwState.ties 使用）
+function hwTiesFromParsed(parsed) {
+    const ties = [];
+    const pending = {};
+    ((parsed && parsed.measures) || []).forEach((m, mi) => {
+        ['S', 'A', 'T', 'B'].forEach(v => {
+            ((m.voices && m.voices[v]) || []).forEach(nt => {
+                const key = v + ':' + (nt.pitch || '');
+                if ((nt.tieStarts || []).length) pending[key] = { m: mi, b: nt.beat };
+                if ((nt.tieStops || []).length && pending[key]) {
+                    ties.push({ voice: v, m1: pending[key].m, b1: pending[key].b, m2: mi, b2: nt.beat });
+                    delete pending[key];
+                }
+            });
+        });
+    });
+    return ties;
 }
 // 打开和声分析练习：渲染谱例 + 调标记/和弦标记留白
 // 调名文本（如 "C 大调" / "a小调"）→ HW_KEY_OPTIONS 下标
@@ -3592,7 +3732,7 @@ const HW_KEY_OPTIONS = [
 const HW_STAVE_X = 40, HW_TREBLE_Y = 30, HW_BASS_Y = 130, HW_SYSTEM_HEIGHT = 250, HW_CHORD_LABEL_OFFSET = 240;
 
 let hwState = null;
-function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [] }; }
+function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
 function hwResetState() {
     hwState = {
         currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, timeSig: '4/4',
@@ -3767,15 +3907,23 @@ function hwRender() {
                 const notes = hwState.measures[mi].voices[v].slice().sort((a, b) => (a.beat - b.beat) || ((a.tuplet ? a.tuplet.index : 0) - (b.tuplet ? b.tuplet.index : 0)));
                 notes.forEach(nt => {
                     let note;
-                    if (nt.rest) {
+                    const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
+                    if (nt.rest || !keys.length) {
                         note = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: hwRestDuration(nt.dur), clef });
                     } else {
-                        note = new VF.StaveNote({ keys: [nt.pitch], duration: nt.dur, clef });
-                        const symbol = accNeeded[staff][v + ':' + nt.beat];
-                        if (symbol) note.addAccidental(0, new VF.Accidental(symbol));
+                        note = new VF.StaveNote({ keys: keys, duration: nt.dur, clef });
+                        if (keys.length === 1) {
+                            const symbol = accNeeded[staff][v + ':' + nt.beat];
+                            if (symbol) note.addAccidental(0, new VF.Accidental(symbol));
+                        } else {
+                            addVexAccidentals(note, keys);
+                        }
                         note.setStemDirection((v === 'S' || v === 'T') ? VF.Stem.UP : VF.Stem.DOWN);
                         note.setStyle({ fillStyle: HW_VOICE_COLORS[v], strokeStyle: HW_VOICE_COLORS[v] });
                         if (!nt.tuplet) beamNotes[v].push(note);
+                    }
+                    if (nt.fermata) {
+                        try { note.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { }
                     }
                     voice.addTickable(note);
                     if (!nt.rest && !nt.tuplet) noteObjs[v][mi + ':' + nt.beat] = note;
@@ -3805,6 +3953,44 @@ function hwRender() {
     hwState.ties.forEach(t => {
         new VF.StaveTie({ first_note: noteObjs[t.voice][t.m1 + ':' + t.b1], last_note: noteObjs[t.voice][t.m2 + ':' + t.b2], first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
     });
+
+    // 连线（跨小节也接上）
+    ['S', 'A', 'T', 'B'].forEach(v => {
+        const pending = {};
+        hwState.measures.forEach((m, mi) => {
+            (m.voices[v] || []).slice().sort((a, b) => a.beat - b.beat).forEach(nt => {
+                const note = noteObjs[v][mi + ':' + nt.beat];
+                (nt.slurStarts || []).forEach(num => { pending[num] = note; });
+                (nt.slurStops || []).forEach(num => {
+                    const from = pending[num];
+                    if (from && note && from !== note) {
+                        try {
+                            new VF.Curve(from, note, { cps: [{ x: 0, y: 0 }, { x: 0, y: 0 }], thickness: 2 }).setContext(ctx).draw();
+                        } catch (e) { }
+                    }
+                    delete pending[num];
+                });
+            });
+        });
+    });
+
+    // 方向文字（题目说明等）
+    hwState.measures.forEach((m, mi) => {
+        (m.texts || []).forEach(t => {
+            const g = hwState.ui.measureGeom[mi];
+            if (!g) return;
+            try {
+                const idx = Math.max(0, Math.min((g.beatXs || []).length - 1, Math.round((t.beat || 0) * 4)));
+                const x = (g.beatXs && g.beatXs[idx]) || (g.x1 + 8);
+                ctx.save();
+                ctx.setFont('SimHei', 12);
+                ctx.fillStyle = '#333';
+                ctx.fillText(t.text, x, g.sysTop + 2);
+                ctx.restore();
+            } catch (e) { }
+        });
+    });
+
     beamsToDraw.forEach(b => b.setContext(ctx).draw());
 
     hwState.ui.svg = container.querySelector('svg');
@@ -4722,9 +4908,10 @@ function hwApplyMelodyPrefill(parsed) {
     const measures = src.map(m => {
         const mv = { S: [], A: [], T: [], B: [] };
         mv[lock] = ((m.voices && m.voices[lock]) || []).slice();
-        return { voices: mv, chordLabels: [] };
+        return { voices: mv, chordLabels: [], texts: (m.texts || []).slice() };
     });
     hwState.measures = measures.length ? measures : [hwNewMeasure()];
+    hwState.ties = hwTiesFromParsed(parsed);
     if (typeof parsed.keyIndex === 'number') hwState.keyIndex = parsed.keyIndex;
     if (parsed.timeSig) hwState.timeSig = parsed.timeSig;
     hwState.lockVoice = lock;
@@ -4738,7 +4925,9 @@ function hwOpenAnalysisEditor(chapter, item, parsed) {
     hwCurrentQuestion = (chapter.title || '') + ' · ' + (item.title || '和声分析');
     hwCurrentExerciseIndex = -1;
     hwResetState();
+    (parsed.measures || []).forEach(m => { if (!Array.isArray(m.texts)) m.texts = []; });
     hwState.measures = parsed.measures;
+    hwState.ties = hwTiesFromParsed(parsed);
     hwState.keyIndex = parsed.keyIndex;
     hwState.timeSig = parsed.timeSig;
     hwBuildKeySelect();
