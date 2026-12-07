@@ -194,6 +194,16 @@ function addVexAccidentals(note, keys) {
         if (kp.accidental) note.addAccidental(i, new VF.Accidental(kp.accidental));
     });
 }
+// hd/qd/8d → VexFlow 的 h/q/8 + 附点
+function vexDurationInfo(dur) {
+    const s = String(dur || '');
+    const dotted = /d$/.test(s);
+    return { duration: dotted ? s.slice(0, -1) : s, dotted: dotted };
+}
+function addVexDot(note, info) {
+    if (!note || !info || !info.dotted) return;
+    try { note.addDot(0); } catch (e) { }
+}
 // 画终止小节线（粗双线），避免不同 VexFlow 版本把 END 画成细线或画错位置
 function drawFinalDoubleBar(ctx, treble, bass) {
     if (!ctx || !treble || !bass) return;
@@ -529,16 +539,19 @@ function renderParsedMusicXml(container, parsed, opts) {
                     const gap = Math.round((nt.beat - cursor) * 100) / 100;
                     if (gap > 0.01) tickables.push(new VF.GhostNote(musicXmlPadDur(gap)));
                     const d = musicXmlDurBeats(nt.dur);
+                    const durInfo = vexDurationInfo(nt.dur);
                     const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
                     if (nt.rest || !keys.length) {
-                        const rn = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: String(nt.dur) + 'r', clef: clef });
+                        const rn = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: durInfo.duration + 'r', clef: clef });
+                        addVexDot(rn, durInfo);
                         if (nt.fermata) {
                             try { rn.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                         }
                         tickables.push(rn);
                     } else {
-                        const sn = new VF.StaveNote({ keys: keys, duration: nt.dur, clef: clef });
+                        const sn = new VF.StaveNote({ keys: keys, duration: durInfo.duration, clef: clef });
                         addVexAccidentals(sn, keys);
+                        addVexDot(sn, durInfo);
                         if (nt.fermata) {
                             try { sn.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                         }
@@ -4012,10 +4025,13 @@ function hwRender() {
                 notes.forEach(nt => {
                     let note;
                     const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
+                    const durInfo = vexDurationInfo(nt.dur);
                     if (nt.rest || !keys.length) {
-                        note = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: hwRestDuration(nt.dur), clef });
+                        note = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: durInfo.duration + 'r', clef });
+                        addVexDot(note, durInfo);
                     } else {
-                        note = new VF.StaveNote({ keys: keys, duration: nt.dur, clef });
+                        note = new VF.StaveNote({ keys: keys, duration: durInfo.duration, clef });
+                        addVexDot(note, durInfo);
                         if (keys.length === 1) {
                             const symbol = accNeeded[staff][v + ':' + nt.beat];
                             if (symbol) note.addAccidental(0, new VF.Accidental(symbol));
