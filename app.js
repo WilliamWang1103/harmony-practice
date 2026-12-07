@@ -216,29 +216,35 @@ function drawFinalDoubleBar(ctx, treble, bass) {
         ctx.restore();
     } catch (e) { }
 }
-// 按具体音符头位置画连线，避免 VexFlow Curve 在和弦上起止位置偏移
-function drawMusicXmlSlur(ctx, from, fromIdx, to, toIdx, orientation, color) {
-    if (!ctx || !from || !to) return;
-    const ys1 = from.getYs ? from.getYs() : [];
-    const ys2 = to.getYs ? to.getYs() : [];
-    const y1 = ys1[Math.max(0, Math.min(ys1.length - 1, fromIdx))];
-    const y2 = ys2[Math.max(0, Math.min(ys2.length - 1, toIdx))];
-    if (y1 == null || y2 == null) return;
-    const x1 = from.getAbsoluteX() + 5;
-    const x2 = to.getAbsoluteX() - 5;
-    if (x2 <= x1) return;
-    const under = orientation === 'under';
-    const dir = under ? 1 : -1;
-    const lift = Math.max(16, Math.min(42, Math.abs(x2 - x1) * 0.12));
-    const midX = (x1 + x2) / 2;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(x1, y1 + dir * 8);
-    ctx.bezierCurveTo(midX, y1 + dir * (8 + lift), midX, y2 + dir * (8 + lift), x2, y2 + dir * 8);
-    ctx.setLineWidth(2);
-    ctx.setStrokeStyle(color || '#333');
-    ctx.stroke();
-    ctx.restore();
+// 使用 VexFlow 原生 Curve 画连线（形状由 VexFlow 统一处理）
+function drawMusicXmlSlur(ctx, from, fromIdx, to, toIdx, orientation) {
+    if (!ctx || !from || !to || typeof Vex === 'undefined' || !Vex.Flow || !Vex.Flow.Curve) return;
+    try {
+        const VF = Vex.Flow;
+        const under = orientation === 'under';
+        const stemDir = from.getStemDirection ? from.getStemDirection() : VF.Stem.UP;
+        // Curve 内部 direction = stemDirection * (invert ? -1 : 1)；
+        // under 需要曲线朝下，above 需要朝上。
+        const needDown = under;
+        const invert = needDown ? (stemDir === VF.Stem.DOWN) : (stemDir === VF.Stem.UP);
+        let clef = '';
+        try { clef = (from.getStave && from.getStave().getClef) ? from.getStave().getClef() : ''; } catch (e) { }
+        const isBass = clef === 'bass';
+        // 低音谱表离下方空间更小，稍微加大偏移，避免连线压在音符/谱线上
+        const shift = under ? (isBass ? 20 : 10) : (isBass ? -12 : -10);
+        const cp = under ? (isBass ? 16 : 10) : (isBass ? -14 : -10);
+        new VF.Curve(from, to, {
+            cps: [{ x: 0, y: cp }, { x: 0, y: cp }],
+            thickness: 2,
+            x_shift: 0,
+            y_shift: shift,
+            position: VF.Curve.Position.NEAR_HEAD,
+            position_end: VF.Curve.Position.NEAR_HEAD,
+            invert: invert
+        }).setContext(ctx).draw();
+    } catch (e) {
+        /* 个别跨谱表连线由 VexFlow 不支持时静默跳过，不影响其他元素 */
+    }
 }
 // 时值 → 拍数（静态谱例用）
 function durToBeats(dur) { return { w: 4, h: 2, q: 1, '8': 0.5, '16': 0.25 }[dur] || 4; }
@@ -565,7 +571,8 @@ function renderParsedMusicXml(container, parsed, opts) {
                     let x = x1 + Math.max(0, Math.min(1, (t.beat || 0) / beats)) * (x2 - x1);
                     const txt = String(t.text || '').trim();
                     if (txt === '(') x -= 18;
-                    const ty = top - 8;
+                    // 原谱括号在五线谱下方：staff 2 放到低音谱表下方
+                    const ty = t.staff === 2 ? top + 96 + 42 : top + 42;
                     ctx.save();
                     ctx.setFont('SimHei', 24);
                     ctx.fillStyle = '#000';
@@ -1437,8 +1444,9 @@ function parseMeasureEvents(measureEl, state) {
     [1, 2].forEach(staff => {
         const staffEvents = events.filter(e => e.staff === staff);
         const voiceNums = Array.from(new Set(staffEvents.map(e => e.voice))).sort((a, b) => Number(a) - Number(b));
-        voiceNums.slice(0, 2).forEach((voiceNum, idx) => {
-            const target = staffTargets[staff][idx];
+        // 第 3 条及以后的声部并入本谱表第二条声部，至少保留音符与连线，避免低音谱表连线丢失
+        voiceNums.forEach((voiceNum, idx) => {
+            const target = staffTargets[staff][Math.min(idx, 1)];
             staffEvents.filter(e => e.voice === voiceNum).sort((a, b) => a.start - b.start).forEach(e => {
                 const rawPitches = e.notes.map(n => n.pitch).filter(Boolean);
                 rawPitches.sort((a, b) => (noteToMidi(a) || 0) - (noteToMidi(b) || 0));
@@ -4087,7 +4095,8 @@ function hwRender() {
                 let x = (g.beatXs && g.beatXs[idx]) || (g.x1 + 8);
                 const txt = String(t.text || '').trim();
                 if (txt === '(') x -= 18;
-                const ty = g.sysTop + 4;
+                // 原谱文字在五线谱下方
+                const ty = t.staff === 2 ? g.sysTop + 115 + 42 : g.sysTop + 85;
                 ctx.save();
                 ctx.setFont('SimHei', 24);
                 ctx.fillStyle = '#000';
