@@ -5,6 +5,8 @@
 
 const Quiz = (function () {
     const BANK_KEY = 'harmony_question_bank';
+    const BANK_VER_KEY = 'harmony_question_bank_version';   // 本机题库已同步到的发布版本号
+    const BANK_DIRTY_KEY = 'harmony_question_bank_dirty';   // '1' = 本机有尚未导出到 bank-data.js 的修改
     const RECORD_PREFIX = 'harmony_quiz_records_';
     const TYPES = { choice: '选择题', judge: '判断题', link: '连接题', analysis: '分析题', harmonize: '配和声' };
 
@@ -38,29 +40,70 @@ const Quiz = (function () {
     }
 
     // ==================== 存储 ====================
+    // 题库版本号：导出时写进 bank-data.js（window.__BANK_DATA_VERSION__）。
+    // 学生端开页时若发现发布版本与本机记录不同（且本机没有未导出的修改），
+    // 就自动改用发布题库——只动题库，不碰学习进度和答题成绩。
+    function bankStamp() {
+        const d = new Date(), p = n => String(n).padStart(2, '0');
+        return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes());
+    }
     function loadBank() {
+        let localBank = null, localVer = '', dirty = false;
         try {
             const raw = localStorage.getItem(BANK_KEY);
-            if (raw) {
-                bank = JSON.parse(raw);
-            } else if (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) {
-                bank = window.__BANK_DATA__.slice(); // 学生端无本地数据时，加载内置题库
-            } else {
-                bank = [];
-            }
-        } catch (e) { bank = []; }
-        if (!Array.isArray(bank)) bank = [];
+            if (raw) localBank = JSON.parse(raw);
+            localVer = localStorage.getItem(BANK_VER_KEY) || '';
+            dirty = localStorage.getItem(BANK_DIRTY_KEY) === '1';
+        } catch (e) { localBank = null; }
+        if (!Array.isArray(localBank)) localBank = null;
+
+        const fileBank = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : null;
+        const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
+
+        // 1) 发布文件比本机新，且本机没有未导出的修改 → 采用发布题库（学生端自动同步）
+        if (fileBank && fileVer && fileVer !== localVer && !dirty) {
+            bank = fileBank.slice();
+            try { localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { }
+            return;
+        }
+        // 2) 本机题库优先：老师有未导出的修改，或版本已是最新
+        if (localBank) { bank = localBank; return; }
+        // 3) 兜底：用发布文件（学生端常见路径）
+        if (fileBank) {
+            bank = fileBank.slice();
+            if (fileVer) { try { localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { } }
+            return;
+        }
+        bank = [];
     }
     function saveBank() {
         localStorage.setItem(BANK_KEY, JSON.stringify(bank));
+        try { localStorage.setItem(BANK_DIRTY_KEY, '1'); } catch (e) { }
+    }
+    // 清除本机题库缓存（学生自助修复"题库不更新"）：只删题库相关键，不动进度与成绩
+    function clearLocalBank() {
+        if (!confirm('将清除本机保存的题库缓存（只删除题库，不影响学习进度和答题成绩）。\n\n清除后会重新加载服务器上的最新题库，确定继续？')) return;
+        try {
+            localStorage.removeItem(BANK_KEY);
+            localStorage.removeItem(BANK_VER_KEY);
+            localStorage.removeItem(BANK_DIRTY_KEY);
+        } catch (e) { }
+        location.replace(location.pathname + '?fresh=' + Date.now());
     }
 
     // 导出题库为 bank-data.js（老师提交到代码库后，学生端即可加载到最新题库）
     function exportBankFile() {
         if (!bank.length) { alert('题库为空，无法导出'); return; }
-        const data = 'window.__BANK_DATA__ = ' + JSON.stringify(bank) + ';\n';
+        const ver = bankStamp();
+        const data = 'window.__BANK_DATA_VERSION__ = ' + JSON.stringify(ver) + ';\n'
+            + 'window.__BANK_DATA__ = ' + JSON.stringify(bank) + ';\n';
         downloadText(data, 'bank-data.js', 'text/javascript');
-        setHint('✅ 已导出 bank-data.js，请用它覆盖项目根目录的同名文件并提交推送，学生端即可看到最新题库');
+        try {
+            localStorage.setItem(BANK_VER_KEY, ver);
+            localStorage.removeItem(BANK_DIRTY_KEY);
+        } catch (e) { }
+        setHint('✅ 已导出 bank-data.js（版本 ' + ver + '）：请覆盖项目根目录同名文件并提交推送；'
+            + '再把 index.html 里的 bank-data.js?v= 改成 ' + ver + '，学生端即可立即取到新版');
     }
 
     // ==================== docx 解析 ====================
@@ -1892,6 +1935,7 @@ const Quiz = (function () {
         $('bank-add-question-btn')?.addEventListener('click', () => openEditModal(null));
         $('bank-auto-score-btn')?.addEventListener('click', autoScoreTo100);
         $('bank-export-file-btn')?.addEventListener('click', exportBankFile);
+        $('clear-bank-cache')?.addEventListener('click', clearLocalBank);
         // 批量贴谱例 / 导出 Word / 导出 MusicXML
         $('bank-batch-score-btn')?.addEventListener('click', openBatchScoreModal);
         $('bank-batch-pick')?.addEventListener('click', () => { const f = $('bank-batch-file'); if (f) f.click(); });
@@ -2052,7 +2096,14 @@ const Quiz = (function () {
 
     return {
         loadBank, importFromFiles, openManage, openStudentQuiz,
+        clearLocalBank,
         bank: () => bank,
+        bankVersion: () => {
+            const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
+            let localVer = '';
+            try { localVer = localStorage.getItem(BANK_VER_KEY) || ''; } catch (e) { }
+            return { file: fileVer, local: localVer };
+        },
         // 自动化回归用（不参与界面逻辑）
         __test: {
             makeQuestion,

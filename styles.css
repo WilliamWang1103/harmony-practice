@@ -388,6 +388,23 @@ body {
     display: block;
 }
 
+/* 首页：清除本机题库（学生自助修复"题库不更新"） */
+.bank-clear-btn {
+    width: 100%;
+    margin-top: 10px;
+    background: #f6f7f9;
+    color: #7a8699;
+    border: 1px dashed #cfd8e3;
+    box-shadow: none;
+    font-weight: 500;
+}
+
+.bank-clear-btn:active {
+    background: #e9edf3;
+    transform: none;
+    box-shadow: none;
+}
+
 /* ==================== 首页 · 选择练习模式 ==================== */
 .practice-mode-section {
     margin-top: 18px;
@@ -740,11 +757,12 @@ body {
     transition: margin-bottom 0.3s ease;
 }
 
-/* 钢琴展开时：内容画布收缩到钢琴上方，避免被遮挡（钢琴面板高 250px） */
+/* 钢琴展开时：内容画布收缩到钢琴上沿。
+   预留高度由 JS 按钢琴实际高度写入 --piano-reserve，避免固定 250px 留下空白。 */
 #learn-page .exercise-page.piano-open .learn-content,
 #learn-page .exercise-page.piano-open .practice-content,
 #learn-page .exercise-page.piano-open .homework-content {
-    margin-bottom: 250px;
+    margin-bottom: var(--piano-reserve, 0px);
 }
 
 .practice-tip {
@@ -868,7 +886,8 @@ body {
     position: relative;
     background: #1a1a2e;
     border-radius: 16px;
-    padding: 6px 6px 8px;
+    /* 上内边距为 0：白键上沿与画布（面板）上沿对齐 */
+    padding: 0 6px 8px;
     min-width: fit-content;
     /* 高度跟着琴键自适应，避免琴键缩短后画布仍保留旧高度，出现上方空白 */
     height: auto;
@@ -929,7 +948,7 @@ body {
     padding-bottom: 4px;
     width: 30px;
     height: 97px;
-    top: 20px;
+    top: 14px;
     cursor: pointer;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
 }
@@ -965,7 +984,7 @@ body {
     .black-key {
         width: 26px;
         height: 87px;
-        top: 19px;
+        top: 13px;
     }
 }
 
@@ -2054,7 +2073,7 @@ body {
     .black-key {
         width: 32px;
         height: 97px;
-        top: 20px;
+        top: 14px;
     }
 
     /* 「钢琴」开关按钮对齐应用右边缘，而不是显示器最右边 */
