@@ -3832,6 +3832,32 @@ const pageManager = {
         if (typeof hwSyncVoiceFloat === 'function') hwSyncVoiceFloat();
     }
 };
+// 题库脚本（bank-data.js ≈4.7MB + quiz.js）在 app.js 之后才下载：等它就绪再进入考试。
+// 等待期间给明确提示，并防止重复点击叠加多个轮询。
+let quizWaitTimer = null;
+function waitForQuiz(onReady, timeoutMs) {
+    if (quizWaitTimer) return;   // 已在等待中，忽略重复点击
+    const limit = typeof timeoutMs === 'number' ? timeoutMs : 90000;
+    const started = Date.now();
+    let hinted = false;
+    const tick = () => {
+        quizWaitTimer = null;
+        // 除了 Quiz 已定义，还要求 DOMContentLoaded 已过（quiz.js 的 init 在里面）
+        if (typeof Quiz !== 'undefined' && Quiz.openStudentQuiz && document.readyState !== 'loading') {
+            onReady();
+            return;
+        }
+        if (Date.now() - started > limit) { alert('题库加载失败，请检查网络后刷新页面重试'); return; }
+        const hint = document.getElementById('practice-mode-hint');
+        if (hint && !hinted) {
+            hinted = true;
+            hint.textContent = '题库正在加载，请稍候…（首次打开约十几秒，加载好会自动进入）';
+        }
+        quizWaitTimer = setTimeout(tick, 400);
+    };
+    quizWaitTimer = setTimeout(tick, 400);
+}
+
 function handleModeSelection(mode) {
     if (!appState.userInfo.saved) { alert('请先填写并保存学生信息'); return; }
     if (mode === 'zheng-san') {
@@ -3840,8 +3866,10 @@ function handleModeSelection(mode) {
         pageManager.switchToPage('zheng-san-page');
         updateStats(); renderZhengSanHub();
     } else if (mode === 'exam') {
+        // 题库脚本（bank-data.js 约 4.7MB + quiz.js）比 app.js 晚下载完，
+        // 首页交互已提前可用，这里等它就绪再进入考试，避免"点了没反应"。
         if (typeof Quiz !== 'undefined' && Quiz.openStudentQuiz) Quiz.openStudentQuiz();
-        else alert('题库模块未加载');
+        else waitForQuiz(() => Quiz.openStudentQuiz());
     } else {
         alert(`“${mode}”模块正在开发中，敬请期待！`);
     }
@@ -5277,15 +5305,27 @@ function hwSetupHomeworkEvents() {
 function syncAppViewportHeight() {
     const root = document.documentElement;
     const vv = window.visualViewport;
-    const dvhSupported = !!(window.CSS && CSS.supports && CSS.supports('height', '100dvh'));
     const narrow = window.matchMedia('(max-width: 900px)').matches;
-    if (dvhSupported || !vv || !narrow) {
-        // 交给 CSS 的 dvh / 媒体查询处理
+    if (!narrow || !vv) {
+        // 宽屏交给 CSS 的媒体查询
         root.style.removeProperty('--app-height');
-    } else {
-        root.style.setProperty('--app-height', Math.round(vv.height * 0.95) + 'px');
+        if (typeof updatePianoReserve === 'function') updatePianoReserve();
+        return;
     }
-    // 可视高度变了，钢琴面板预留的高度也要跟着重算
+    const viewH = Math.round(vv.height);
+    const appEl = document.querySelector('.app-wrapper');
+    const appH = appEl ? Math.round(appEl.getBoundingClientRect().height) : 0;
+    const dvhSupported = !!(window.CSS && CSS.supports && CSS.supports('height', '100dvh'));
+    // 正常情况下 CSS 的 dvh 就等于可见高度，这里只处理两种异常：
+    //  1) 内核不支持 dvh（旧版 Chrome / 部分微信、学习通 WebView）；
+    //  2) dvh 虽然"支持"但算出的高度明显不对（塌陷或被撑破，个别 WebView 有此问题）。
+    // 出现异常时用 visualViewport 的真实高度接管，避免整页高度错乱、按钮点不到。
+    const abnormal = !dvhSupported || appH < 320 || appH > viewH + 2;
+    if (abnormal && viewH > 320) {
+        root.style.setProperty('--app-height', Math.round(viewH * 0.95) + 'px');
+    } else {
+        root.style.removeProperty('--app-height');
+    }
     if (typeof updatePianoReserve === 'function') updatePianoReserve();
 }
 
@@ -5299,7 +5339,7 @@ function bindAppViewportHeight() {
 }
 
 // 初始化
-document.addEventListener('DOMContentLoaded', () => {
+function bootApp() {
     initializeChapterProgress();
     restoreLastUserInfo();
     loadProgress();
@@ -5456,4 +5496,16 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
-});
+}
+
+// 启动：app.js 在 </body> 之前引入，此刻页面 DOM 已解析完成，可以直接初始化。
+// 后面还有 bank-data.js（题库，约 4.7MB）和 quiz.js，它们会把 DOMContentLoaded
+// 拖后十几秒甚至几十秒。若一直等 DOMContentLoaded，学生打开首页后点「保存信息」
+// 或练习模式按钮会"完全没反应"（监听器还没绑定）。
+// 用页面末尾的 .app-footer 做哨兵：它存在说明 DOM 已解析到结尾，可立即启动；
+// 否则（例如将来把 app.js 放进 <head>）退回 DOMContentLoaded，行为与原来一致。
+if (document.querySelector('.app-footer')) {
+    bootApp();
+} else {
+    document.addEventListener('DOMContentLoaded', bootApp);
+}
