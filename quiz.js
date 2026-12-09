@@ -60,13 +60,17 @@ const Quiz = (function () {
         const fileBank = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : null;
         const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
 
-        // 1) 发布文件比本机新，且本机没有未导出的修改 → 采用发布题库（学生端自动同步）
-        if (fileBank && fileVer && fileVer !== localVer && !dirty) {
+        // 1) 发布文件比本机记录更新，且本机没有未导出的修改 → 采用发布题库（学生端自动同步）
+        if (fileBank && fileVer && !dirty && fileVer > localVer) {
             bank = fileBank.slice();
-            try { localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { }
+            try {
+                // 关键：丢弃过期的本机副本，否则下一次打开会因"版本号一致"又把旧题库当本机题库用
+                if (localBank) localStorage.removeItem(BANK_KEY);
+                localStorage.setItem(BANK_VER_KEY, fileVer);
+            } catch (e) { }
             return;
         }
-        // 2) 本机题库优先：老师有未导出的修改，或版本已是最新
+        // 2) 本机题库优先：老师有未导出的修改，或本机导出的版本比线上更新（还没来得及上传）
         if (localBank) { bank = localBank; return; }
         // 3) 兜底：用发布文件（学生端常见路径）
         if (fileBank) {
