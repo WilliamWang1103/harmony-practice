@@ -961,6 +961,10 @@ const Quiz = (function () {
             hwState.checkResults = null; // 旧的 ✓/✗ 不再保留，进入后可重新检查
         }
 
+        // 答题模式下「调式调性」必须由学生自己在下拉里选：
+        // 未选前不显示调性标记、也不给调性分（已作答过的题按当时的选择恢复）
+        hwState.keySet = restoredFromSaved ? (saved.keySet !== false) : false;
+
         hwBuildKeySelect();
         hwBuildFuncButtons();
         hwBuildInvButtons();
@@ -1020,6 +1024,7 @@ const Quiz = (function () {
         }));
         const ans = {
             keyIndex: hwState.keyIndex,
+            keySet: hwState.keySet !== false,
             timeSig: hwState.timeSig,
             measures: JSON.parse(JSON.stringify(hwState.measures || [])),
             ties: JSON.parse(JSON.stringify(hwState.ties || [])),
@@ -1123,7 +1128,8 @@ const Quiz = (function () {
         const full = Number(q && q.score) || 0;
         if (typeof ans === 'number') return Math.max(0, Math.min(ans, full));
         const data = (ans && typeof ans === 'object') ? ans : {};
-        const keyIndex = (typeof data.keyIndex === 'number') ? data.keyIndex : -1;
+        // 学生在答题页没有主动选调（keySet === false）时，调性项不得分
+        const keyIndex = (data.keySet === false) ? -1 : ((typeof data.keyIndex === 'number') ? data.keyIndex : -1);
         const results = (Array.isArray(data.checkResults) ? data.checkResults : []).filter(Boolean);
         if (!results.length) return 0;
 

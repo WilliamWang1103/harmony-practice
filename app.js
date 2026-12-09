@@ -3515,6 +3515,33 @@ function centerPianoOnNote(targetNote) {
     wrapper.scrollLeft = Math.max(0, targetCenter - wrapperCenter);
 }
 
+// 钢琴展开时，按实际面板高度计算内容画布需要预留的空间：
+// 让画布下沿正好落在钢琴上沿，消除旧固定 250px 留下的一大块空白。
+function updatePianoReserve() {
+    const wrapper = document.getElementById('pianoScrollWrapper');
+    const page = document.querySelector('#learn-page .exercise-page');
+    if (!wrapper || !page) return;
+    if (wrapper.classList.contains('piano-hidden')) {
+        page.style.setProperty('--piano-reserve', '0px');
+        return;
+    }
+    requestAnimationFrame(() => {
+        const pianoHeight = wrapper.getBoundingClientRect().height;
+        const pageRect = page.getBoundingClientRect();
+        const pageStyle = getComputedStyle(page);
+        // flex 子元素的下沿 = 页面下沿 - 下内边距 - 下边框 - margin-bottom
+        const contentBottom = pageRect.bottom - parseFloat(pageStyle.paddingBottom) - parseFloat(pageStyle.borderBottomWidth);
+        // 钢琴面板被 .app-wrapper 的 backdrop-filter 困住，底边贴的是应用容器而非视口
+        const container = wrapper.closest('.app-wrapper') || document.body;
+        const containerRect = container.getBoundingClientRect();
+        const containerStyle = getComputedStyle(container);
+        const containerBottom = containerRect.bottom - parseFloat(containerStyle.borderBottomWidth);
+        const pianoTop = containerBottom - pianoHeight;
+        const reserve = Math.max(0, Math.round(contentBottom - pianoTop));
+        page.style.setProperty('--piano-reserve', reserve + 'px');
+    });
+}
+
 function buildNewPiano() {
     const pianoDiv = document.getElementById('pianoKeyboard');
     if (!pianoDiv) return;
@@ -3588,6 +3615,7 @@ function buildNewPiano() {
         lastPianoKeyWidth = whiteKeyList.length ? whiteKeyList[0].offsetWidth : 0;
 
         requestAnimationFrame(() => centerPianoOnNote('F4'));
+        updatePianoReserve();
     }, 20);
 }
 function onPianoKeyPress(note, domElement) {
@@ -3846,7 +3874,7 @@ let hwState = null;
 function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
 function hwResetState() {
     hwState = {
-        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, timeSig: '4/4',
+        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, keySet: true, timeSig: '4/4',
         endBarType: 'boldDoubleRight', measureBarTypes: {}, caret: null, tieStart: null,
         chordFunc: 'T', chordInv: 'none', checkResults: null, selectedBarline: null, selNote: null,
         lockVoice: null,
@@ -4177,6 +4205,7 @@ function hwDrawCaret() {
 }
 // 调标记：在低音谱号下方空白处（与和弦标记同高度）用方框框住调字母
 function hwDrawKeyLabel() {
+    if (hwState.keySet === false) return;   // 学生还没选调：不显示调性标记
     const svg = hwState.ui.svg; if (!svg) return;
     const NS = 'http://www.w3.org/2000/svg';
     const key = HW_KEY_OPTIONS[hwState.keyIndex];
@@ -4191,6 +4220,7 @@ function hwDrawKeyLabel() {
     rect.setAttribute('fill', '#ffffff');
     rect.setAttribute('stroke', '#37474f');
     rect.setAttribute('stroke-width', '1.5');
+    rect.setAttribute('data-key-label', '1');
     svg.appendChild(rect);
     const lx = x + w / 2 + 2;
     const ly = y + 6;
@@ -4958,13 +4988,20 @@ function hwBuildKeySelect() {
     const sel = document.getElementById('hw-key-select');
     if (!sel) return;
     sel.innerHTML = '';
+    // 题库答题：学生没主动选调之前显示占位项，避免"白给"调性分
+    if (hwState.keySet === false) {
+        const ph = document.createElement('option');
+        ph.value = '';
+        ph.textContent = '请选择调式调性';
+        sel.appendChild(ph);
+    }
     HW_KEY_OPTIONS.forEach((k, i) => {
         const opt = document.createElement('option');
         opt.value = i;
         opt.textContent = k.letter + k.acc + ' ' + (k.major ? '大调' : '小调');
         sel.appendChild(opt);
     });
-    sel.value = hwState.keyIndex;
+    sel.value = (hwState.keySet === false) ? '' : hwState.keyIndex;
 }
 function hwBuildFuncButtons() {
     const wrap = document.getElementById('hw-func-btns');
@@ -5121,6 +5158,9 @@ function hwSetupHomeworkEvents() {
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => hwSetMode(btn.dataset.mode)));
     // 调号
     document.getElementById('hw-key-select')?.addEventListener('change', e => {
+        // 占位项（未选调）被选中：保持"未选"，不显示调性标记
+        if (e.target.value === '') { hwState.keySet = false; hwState.checkResults = null; hwRender(); return; }
+        hwState.keySet = true;
         hwState.keyIndex = parseInt(e.target.value, 10);
         hwState.checkResults = null;
         hwState.chordFunc = HW_KEY_OPTIONS[hwState.keyIndex].major ? 'T' : 't';
@@ -5297,7 +5337,7 @@ document.addEventListener('DOMContentLoaded', () => {
     hwSetupHomeworkEvents();
     setupChapterEditEvents();
     if (document.getElementById('pianoKeyboard')) buildNewPiano();
-    window.refreshPianoLayout = () => { buildNewPiano(); initSlidePlay(); };
+    window.refreshPianoLayout = () => { buildNewPiano(); initSlidePlay(); updatePianoReserve(); };
 
     // 钢琴显示/隐藏切换（底部滑出，展开时教学内容画布同步收缩）
     const pianoToggleBtn = document.getElementById('pianoToggleBtn');
@@ -5310,12 +5350,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 pianoWrapper.classList.remove('piano-hidden');
                 pianoToggleBtn.textContent = '收起';
                 if (learnExercisePage) learnExercisePage.classList.add('piano-open');
+                updatePianoReserve();
                 // 展开后把谱面滚到钢琴上方，避免五线谱被钢琴面板遮挡（宽屏/手机一致）
                 setTimeout(() => { if (typeof hwScrollScoreIntoView === 'function') hwScrollScoreIntoView(); }, 320);
             } else {
                 pianoWrapper.classList.add('piano-hidden');
                 pianoToggleBtn.textContent = '钢琴';
                 if (learnExercisePage) learnExercisePage.classList.remove('piano-open');
+                updatePianoReserve();
             }
         });
     }
