@@ -964,6 +964,11 @@ const Quiz = (function () {
         // 答题模式下「调式调性」必须由学生自己在下拉里选：
         // 未选前不显示调性标记、也不给调性分（已作答过的题按当时的选择恢复）
         hwState.keySet = restoredFromSaved ? (saved.keySet !== false) : false;
+        // 本题是否含调性判分（没录答案调、题干也推导不出时不计此分，就不提示）
+        hwState.keyScored = (quizExpectedKeyIndex(q) >= 0);
+
+        // 进入答题就切到「设置」标签，保证学生看得见调式调性下拉
+        if (typeof hwActivateTab === 'function') hwActivateTab('setup');
 
         hwBuildKeySelect();
         hwBuildFuncButtons();

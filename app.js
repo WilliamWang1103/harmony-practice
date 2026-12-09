@@ -3874,7 +3874,7 @@ let hwState = null;
 function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
 function hwResetState() {
     hwState = {
-        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, keySet: true, timeSig: '4/4',
+        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, keySet: true, keyScored: false, timeSig: '4/4',
         endBarType: 'boldDoubleRight', measureBarTypes: {}, caret: null, tieStart: null,
         chordFunc: 'T', chordInv: 'none', checkResults: null, selectedBarline: null, selNote: null,
         lockVoice: null,
@@ -5002,6 +5002,8 @@ function hwBuildKeySelect() {
         sel.appendChild(opt);
     });
     sel.value = (hwState.keySet === false) ? '' : hwState.keyIndex;
+    sel.classList.toggle('needs-key', hwState.keySet === false);
+    hwSyncKeyTip();
 }
 function hwBuildFuncButtons() {
     const wrap = document.getElementById('hw-func-btns');
@@ -5126,19 +5128,33 @@ function hwSetMode(mode) {
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
     hwUpdateStatus();
 }
+// 切换「课后习题编辑器」的标签页（答题页进入时要把「设置」调出来，保证调式调性可见）
+function hwActivateTab(name) {
+    let hit = false;
+    document.querySelectorAll('#homework-content .tb-tab').forEach(t => {
+        const on = t.dataset.tab === name;
+        t.classList.toggle('active', on);
+        if (on) hit = true;
+    });
+    document.querySelectorAll('#homework-content .tb-panel').forEach(p => {
+        p.classList.toggle('active', p.dataset.panel === name);
+    });
+    if (name === 'edit') hwSetMode('note');
+    else if (name === 'chord') hwSetMode('label');
+    return hit;
+}
+// 答题页：学生还没选调时，提示本题含调性判断（练习模式不会出现）
+function hwSyncKeyTip() {
+    const tip = document.getElementById('hw-key-tip');
+    if (!tip) return;
+    const show = (hwState.keySet === false) && (hwState.keyScored === true);
+    tip.style.display = show ? '' : 'none';
+    if (show) tip.textContent = '⚠️ 本题含「调式调性」判断 2 分：请先在上方「调式调性」里选择，未选不得分。';
+}
 function hwSetupHomeworkEvents() {
     // 顶部标签切换
     document.querySelectorAll('#homework-content .tb-tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('#homework-content .tb-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            document.querySelectorAll('#homework-content .tb-panel').forEach(p => p.classList.remove('active'));
-            const panel = document.querySelector('#homework-content .tb-panel[data-panel="' + tab.dataset.tab + '"]');
-            if (panel) panel.classList.add('active');
-            const t = tab.dataset.tab;
-            if (t === 'edit') hwSetMode('note');
-            else if (t === 'chord') hwSetMode('label');
-        });
+        tab.addEventListener('click', () => hwActivateTab(tab.dataset.tab));
     });
     // 声部
     document.querySelectorAll('.voice-btn').forEach(btn => btn.addEventListener('click', () => {
@@ -5159,8 +5175,17 @@ function hwSetupHomeworkEvents() {
     // 调号
     document.getElementById('hw-key-select')?.addEventListener('change', e => {
         // 占位项（未选调）被选中：保持"未选"，不显示调性标记
-        if (e.target.value === '') { hwState.keySet = false; hwState.checkResults = null; hwRender(); return; }
+        if (e.target.value === '') {
+            hwState.keySet = false;
+            hwState.checkResults = null;
+            e.target.classList.add('needs-key');
+            hwSyncKeyTip();
+            hwRender();
+            return;
+        }
         hwState.keySet = true;
+        e.target.classList.remove('needs-key');
+        hwSyncKeyTip();
         hwState.keyIndex = parseInt(e.target.value, 10);
         hwState.checkResults = null;
         hwState.chordFunc = HW_KEY_OPTIONS[hwState.keyIndex].major ? 'T' : 't';
