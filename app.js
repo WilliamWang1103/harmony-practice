@@ -3523,10 +3523,14 @@ function updatePianoReserve() {
     if (!wrapper || !page) return;
     if (wrapper.classList.contains('piano-hidden')) {
         page.style.setProperty('--piano-reserve', '0px');
+        document.documentElement.style.setProperty('--piano-height', '0px');
+        if (typeof hwSyncVoiceFloat === 'function') hwSyncVoiceFloat();
         return;
     }
     requestAnimationFrame(() => {
         const pianoHeight = wrapper.getBoundingClientRect().height;
+        // 供「声部浮动按钮」定位：贴在钢琴上沿
+        document.documentElement.style.setProperty('--piano-height', Math.round(pianoHeight) + 'px');
         const pageRect = page.getBoundingClientRect();
         const pageStyle = getComputedStyle(page);
         // flex 子元素的下沿 = 页面下沿 - 下内边距 - 下边框 - margin-bottom
@@ -3537,7 +3541,11 @@ function updatePianoReserve() {
         const containerStyle = getComputedStyle(container);
         const containerBottom = containerRect.bottom - parseFloat(containerStyle.borderBottomWidth);
         const pianoTop = containerBottom - pianoHeight;
-        const reserve = Math.max(0, Math.round(contentBottom - pianoTop));
+        // 声部浮动按钮贴在钢琴上沿，也要计入预留高度，避免它盖住谱面
+        if (typeof hwSyncVoiceFloat === 'function') hwSyncVoiceFloat();
+        const barEl = document.getElementById('hw-voice-float');
+        const barH = (barEl && barEl.classList.contains('show')) ? (barEl.getBoundingClientRect().height + 10) : 0;
+        const reserve = Math.max(0, Math.round(contentBottom - pianoTop)) + barH;
         page.style.setProperty('--piano-reserve', reserve + 'px');
     });
 }
@@ -3820,6 +3828,8 @@ const pageManager = {
         if (pageId === 'zheng-san-page') {
             updateStats(); renderZhengSanHub();
         }
+        // 声部浮动按钮只在「课后习题/答题」页 + 钢琴展开时出现
+        if (typeof hwSyncVoiceFloat === 'function') hwSyncVoiceFloat();
     }
 };
 function handleModeSelection(mode) {
@@ -4175,9 +4185,9 @@ function hwRender() {
     hwDrawCheckResults();
     hwUpdateStatus();
     if (hwScrollEl) hwScrollEl.scrollTop = savedScrollTop;
-    hwScrollScoreIntoView();
 }
-// 钢琴展开时，自动滚动习题内容，让五线谱（hw-score）保持在钢琴上方，避免被遮挡
+// 钢琴展开时，把习题内容滚到"五线谱在钢琴上方"的状态。
+// 只在钢琴刚展开/resize 时调用：若每次 hwRender 都调，会出现"点一下谱面就往上跳"。
 function hwScrollScoreIntoView() {
     const wrapper = document.getElementById('pianoScrollWrapper');
     if (!wrapper || wrapper.classList.contains('piano-hidden')) return;
@@ -4186,9 +4196,10 @@ function hwScrollScoreIntoView() {
     if (!hw || !score) return;
     const pianoTop = wrapper.getBoundingClientRect().top;
     const scoreRect = score.getBoundingClientRect();
-    if (scoreRect.bottom > pianoTop) {
-        hw.scrollTop += (scoreRect.bottom - pianoTop) + 12;
-    }
+    const overlap = scoreRect.bottom - pianoTop + 12;
+    if (overlap <= 4) return;                       // 谱面已经在钢琴上方，不再滚动
+    const maxScroll = Math.max(0, hw.scrollHeight - hw.clientHeight);
+    hw.scrollTop = Math.min(hw.scrollTop + overlap, maxScroll);
 }
 function hwDrawCaret() {
     const svg = hwState.ui.svg; if (!svg || !hwState.caret) return;
@@ -4317,6 +4328,38 @@ function hwSyncVoiceLockUI() {
         const locked = hwVoiceLocked(b.dataset.voice);
         const base = b.textContent.replace(/\s*🔒/g, '');
         b.textContent = locked ? base + ' 🔒' : base;
+        b.classList.toggle('locked', locked);
+        b.disabled = locked;
+    });
+    if (typeof hwSyncVoiceFloat === 'function') hwSyncVoiceFloat();
+}
+// 切换声部（工具栏按钮与钢琴上方浮动按钮共用）；锁定声部（题目给出的旋律）不可选
+function hwSetVoice(voice) {
+    if (!hwState || !voice) return;
+    if (hwVoiceLocked(voice)) {
+        hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true);
+        return;
+    }
+    hwState.currentVoice = voice;
+    hwState.tieStart = null;
+    document.querySelectorAll('#homework-content .voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
+    hwSyncVoiceFloat();
+    hwUpdateStatus();
+}
+// 声部浮动按钮：只在「课后习题/答题」页且钢琴展开时出现，位置贴在钢琴上沿
+function hwSyncVoiceFloat() {
+    const bar = document.getElementById('hw-voice-float');
+    const wrapper = document.getElementById('pianoScrollWrapper');
+    const content = document.getElementById('homework-content');
+    if (!bar || !wrapper || !content || !hwState) return;
+    const learnPage = document.getElementById('learn-page');
+    const visible = content.style.display !== 'none' && !!learnPage && learnPage.classList.contains('active');
+    const pianoOpen = !wrapper.classList.contains('piano-hidden');
+    bar.classList.toggle('show', visible && pianoOpen);
+    bar.querySelectorAll('.vf-btn').forEach(b => {
+        const v = b.dataset.voice;
+        b.classList.toggle('active', v === hwState.currentVoice);
+        const locked = hwVoiceLocked(v);
         b.classList.toggle('locked', locked);
         b.disabled = locked;
     });
@@ -5156,14 +5199,9 @@ function hwSetupHomeworkEvents() {
     document.querySelectorAll('#homework-content .tb-tab').forEach(tab => {
         tab.addEventListener('click', () => hwActivateTab(tab.dataset.tab));
     });
-    // 声部
-    document.querySelectorAll('.voice-btn').forEach(btn => btn.addEventListener('click', () => {
-        if (hwVoiceLocked(btn.dataset.voice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
-        hwState.currentVoice = btn.dataset.voice;
-        hwState.tieStart = null;
-        document.querySelectorAll('.voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
-        hwUpdateStatus();
-    }));
+    // 声部（工具栏按钮 + 钢琴上方浮动按钮共用）
+    document.querySelectorAll('.voice-btn').forEach(btn => btn.addEventListener('click', () => hwSetVoice(btn.dataset.voice)));
+    document.querySelectorAll('#hw-voice-float .vf-btn').forEach(btn => btn.addEventListener('click', () => hwSetVoice(btn.dataset.voice)));
     // 时值
     document.querySelectorAll('.dur-btn').forEach(btn => btn.addEventListener('click', () => {
         hwState.currentDuration = btn.dataset.dur;
