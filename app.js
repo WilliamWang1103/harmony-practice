@@ -5267,6 +5267,37 @@ function hwSetupHomeworkEvents() {
     }
 }
 
+// ==================== 可视高度兜底（旧内核） ====================
+// 手机浏览器顶部的地址栏、底部的工具栏会吃掉一块可视高度，而 vh 取的是
+// "浏览器 UI 收起时"的最大高度。用 95vh 会让整个 app-wrapper 超出可视区，
+// 固定在 app-wrapper 底边的「钢琴」按钮就被浏览器 UI 挡在屏幕外，且页面
+// 无法再滚动（html 禁止滚动），学生怎么上滑都看不到。
+// styles.css 已统一改用 dvh；这里给不支持 dvh 的旧内核（部分微信/旧版 Chrome）
+// 用 visualViewport 的实际高度兜底，尺寸逻辑与 CSS 保持一致（95%）。
+function syncAppViewportHeight() {
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    const dvhSupported = !!(window.CSS && CSS.supports && CSS.supports('height', '100dvh'));
+    const narrow = window.matchMedia('(max-width: 900px)').matches;
+    if (dvhSupported || !vv || !narrow) {
+        // 交给 CSS 的 dvh / 媒体查询处理
+        root.style.removeProperty('--app-height');
+    } else {
+        root.style.setProperty('--app-height', Math.round(vv.height * 0.95) + 'px');
+    }
+    // 可视高度变了，钢琴面板预留的高度也要跟着重算
+    if (typeof updatePianoReserve === 'function') updatePianoReserve();
+}
+
+function bindAppViewportHeight() {
+    syncAppViewportHeight();
+    window.addEventListener('resize', syncAppViewportHeight);
+    window.addEventListener('orientationchange', () => setTimeout(syncAppViewportHeight, 300));
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', syncAppViewportHeight);
+    }
+}
+
 // 初始化
 document.addEventListener('DOMContentLoaded', () => {
     initializeChapterProgress();
@@ -5398,6 +5429,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderZhengSanHub();
     updateAllClocks();
     hwSetupHomeworkEvents();
+    bindAppViewportHeight();
     setupChapterEditEvents();
     if (document.getElementById('pianoKeyboard')) buildNewPiano();
     window.refreshPianoLayout = () => { buildNewPiano(); initSlidePlay(); updatePianoReserve(); };

@@ -13,6 +13,19 @@
     --app-max-height: 850px;
 }
 
+/* 高度一律用「动态视口高度」优先：
+   手机 Chrome / 微信等顶部有地址栏、底部有工具栏，它们会吃掉几十像素的可视高度，
+   而 vh 取的是浏览器 UI 收起时的最大高度。若用 95vh，整个 app-wrapper 会比真正
+   能看见的区域更高，底边（以及固定在底边的「钢琴」按钮）就被浏览器 UI 挡在屏幕外，
+   而 html/body 又不允许滚动，学生怎么上滑都看不到。
+   dvh 跟随可视区域实时变化，从根上避免这个问题；不支持 dvh 的旧内核由 app.js 的
+   syncAppViewportHeight() 用 visualViewport 兜底。 */
+@supports (height: 100dvh) {
+    :root {
+        --app-height: 95dvh;
+    }
+}
+
 html {
     height: 100%;
     overflow: hidden;
@@ -23,6 +36,9 @@ body {
     background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
     color: #333;
     min-height: 100vh;
+    /* 与 --app-height 同一套逻辑：用可见高度而不是"浏览器 UI 收起时的最大高度"，
+       否则应用会被垂直居中到一块比屏幕更高的盒子里，上下两端被裁掉 */
+    min-height: 100dvh;
     margin: 0;
     padding: 0;
     overflow-y: auto;
@@ -77,6 +93,13 @@ body {
         --app-radius: 32px;
         --app-height: 92vh;
         --app-max-height: 1000px;
+    }
+
+    /* 同上：优先用动态视口高度，避免底边被手机/平板的浏览器工具栏挡住 */
+    @supports (height: 100dvh) {
+        :root {
+            --app-height: 92dvh;
+        }
     }
 
     .app-wrapper {
@@ -836,6 +859,8 @@ body {
 .piano-toggle-btn {
     position: fixed;
     bottom: 12px;
+    /* 避开手机底部的手势条 / 圆角安全区（viewport-fit=cover） */
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     right: 14px;
     z-index: 9999;
     background: linear-gradient(135deg, #9C27B0, #7B1FA2);
@@ -2022,6 +2047,13 @@ body {
         --app-radius: 0;
         --app-height: 100vh;
         --app-max-height: none;
+    }
+
+    /* 桌面窗口被系统任务栏/缩放占用时同样受益：按实际可见高度铺满 */
+    @supports (height: 100dvh) {
+        :root {
+            --app-height: 100dvh;
+        }
     }
 
     .app-wrapper {
