@@ -1285,9 +1285,30 @@ const Quiz = (function () {
         return a.length > 0 && a === b;
     }
 
+    // 分析题和弦标记分词：兼容各种分隔符/大小写/连续书写（如 S，T，S / S T S / S-T-S / STS / K6/4 / K64）
+    function quizChordTokens(s) {
+        let raw = String(s == null ? '' : s)
+            .replace(/[\s\u3000]+/g, '')
+            .replace(/6\/4|4\/6/g, '46')
+            .toLowerCase()
+            .replace(/[，,、;；\/／\\|｜·•.。\-—–~～→]+/g, ',');
+        if (!raw) return [];
+        const re = /k(?:64|46|56|34|6|7|2)?|[tsd](?:64|46|56|34|6|7|2)?/g;
+        const tokens = [];
+        let m;
+        while ((m = re.exec(raw)) !== null) {
+            let tok = m[0].replace(/64/g, '46');
+            tokens.push(tok);
+        }
+        if (tokens.length) return tokens;
+        // 兜底：按分隔符拆出非空块
+        return raw.split(',').map(x => x.trim()).filter(Boolean);
+    }
     // 归一化标记序列（分析题逐小节对比用）
     function quizNormSeq(s) {
-        return String(s || '').replace(/\s+/g, '').replace(/[，,、;；]/g, ',').replace(/64/g, '46').toLowerCase();
+        const tokens = quizChordTokens(s);
+        if (tokens.length) return tokens.join(',');
+        return String(s || '').replace(/\s+/g, '').toLowerCase();
     }
     // 主观题答案是否包含实际作答内容（写入音符或和弦标记）；lockVoice 为题目给定的旋律声部，不计入作答
     function quizHasMeasuresContent(measures, lockVoice) {
@@ -1522,12 +1543,12 @@ const Quiz = (function () {
                 // 每小节框：小节内按和弦数均摊该小节总分
                 (std.measures || []).forEach((s, i) => {
                     if (!s || !s.trim()) return;
-                    const stdChords = s.split(/[，,、;；]/).map(x => x.trim()).filter(Boolean);
+                    const stdChords = quizChordTokens(s);
                     if (!stdChords.length) return;
-                    const stuChords = ((stu.measures && stu.measures[i]) || '').split(/[，,、;；]/).map(x => x.trim()).filter(Boolean);
+                    const stuChords = quizChordTokens((stu.measures && stu.measures[i]) || '');
                     const perChord = boxScore / stdChords.length;
                     stdChords.forEach((sc, ci) => {
-                        if (quizNormSeq(stuChords[ci] || '') === quizNormSeq(sc)) got += perChord;
+                        if ((stuChords[ci] || '') === sc) got += perChord;
                     });
                 });
 
