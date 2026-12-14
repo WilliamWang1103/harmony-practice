@@ -7,7 +7,7 @@
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>基础和声学综合训练系统</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="styles.css?v=2026120923">
+    <link rel="stylesheet" href="styles.css?v=2026121423">
 </head>
 
 <body>
@@ -208,6 +208,7 @@
                         <button id="hw-play-btn">▶ 播放</button>
                         <button id="hw-check-btn">✓ 检查</button>
                         <button id="hw-export-btn">⬇ 导出</button>
+                        <button id="hw-save-draft-btn">💾 暂存</button>
                         <span class="spacer"></span>
                         <button id="hw-undo-btn">↶ 撤销</button>
                         <button id="hw-clear-btn">✕ 清空</button>
@@ -299,12 +300,23 @@
 
                 <!-- 钢琴底部按钮（默认收起，点击从底部滑出） -->
                 <button class="piano-toggle-btn" id="pianoToggleBtn">钢琴</button>
-                <!-- 声部浮动按钮（贴钢琴上沿，免去每次上翻工具栏） -->
+                <!-- 声部/时值/休止符快捷按钮（贴钢琴上沿，免去每次上翻工具栏） -->
                 <div id="hw-voice-float" class="hw-voice-float">
-                    <button type="button" class="vf-btn" data-voice="S">女高 S</button>
-                    <button type="button" class="vf-btn" data-voice="A">女低 A</button>
-                    <button type="button" class="vf-btn" data-voice="T">男高 T</button>
-                    <button type="button" class="vf-btn" data-voice="B">男低 B</button>
+                    <div class="vf-group">
+                        <button type="button" class="vf-btn" data-voice="S">女高 S</button>
+                        <button type="button" class="vf-btn" data-voice="A">女低 A</button>
+                        <button type="button" class="vf-btn" data-voice="T">男高 T</button>
+                        <button type="button" class="vf-btn" data-voice="B">男低 B</button>
+                    </div>
+                    <span class="vf-sep"></span>
+                    <div class="vf-group">
+                        <button type="button" class="vf-btn vf-dur-btn" data-dur="w">全</button>
+                        <button type="button" class="vf-btn vf-dur-btn" data-dur="h">二</button>
+                        <button type="button" class="vf-btn vf-dur-btn active" data-dur="q">四</button>
+                        <button type="button" class="vf-btn vf-dur-btn" data-dur="8">八</button>
+                    </div>
+                    <span class="vf-sep"></span>
+                    <button type="button" class="vf-btn vf-rest-btn" data-act="rest">休</button>
                 </div>
                 <!-- 钢琴容器（浮动，默认隐藏） -->
                 <div class="piano-scroll-wrapper piano-hidden" id="pianoScrollWrapper">
@@ -687,9 +699,9 @@
     <script src="lib/vexflow-min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script src="chapter-data.js"></script>
-    <script src="app.js?v=2026120923"></script>
-    <script src="bank-data.js?v=202612090841"></script>
-    <script src="quiz.js"></script>
+    <script src="app.js?v=2026121423"></script>
+    <script src="bank-data.js?v=202612142326"></script>
+    <script src="quiz.js?v=2026121423"></script>
 </body>
 
 </html>

@@ -327,7 +327,7 @@ function renderFourPartScore(container, measures, annotations, duration) {
     const mW = 170;
     const width = measures.length * mW + 30;
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
-    renderer.resize(Math.max(width, 160), annotations ? 330 : 290);
+    renderer.resize(Math.max(width, 160), annotations ? 430 : 390);
     const ctx = renderer.getContext();
     const dur = duration || 'w';
     const beats = durToBeats(dur);
@@ -336,7 +336,8 @@ function renderFourPartScore(container, measures, annotations, duration) {
     measures.forEach((m, mi) => {
         const x = 10 + mi * mW;
         const treble = new VF.Stave(x, 45, mW);
-        const bass = new VF.Stave(x, 155, mW);
+        // 高低音谱表间距加宽一倍：避免第 2 声部（A）与第 3 声部（T）符干交叉
+        const bass = new VF.Stave(x, 255, mW);
         treble.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
         bass.setBegBarType(VF.Barline.type.NONE).setEndBarType(VF.Barline.type.NONE);
         if (mi === 0) { treble.addClef('treble'); bass.addClef('bass'); }
@@ -383,7 +384,7 @@ function renderFourPartScore(container, measures, annotations, duration) {
         const svg = container.querySelector('svg');
         if (svg) {
             const NS = 'http://www.w3.org/2000/svg';
-            const yFunc = 265, yName = 281;
+            const yFunc = 365, yName = 381;
             if (annotations.key) {
                 const t = document.createElementNS(NS, 'text');
                 t.setAttribute('x', 10);
@@ -472,7 +473,9 @@ function renderParsedMusicXml(container, parsed, opts) {
     const perSystem = Math.max(1, Math.min(measures.length, options.perSystem || defaultPer));
     const systems = [];
     for (let i = 0; i < measures.length; i += perSystem) systems.push({ start: i, end: Math.min(i + perSystem, measures.length) - 1 });
-    const sysH = options.systemH || 200;
+    // 高低音谱表间距加宽一倍（原 96 → 192），并保证行高足够容纳加宽后的双谱表
+    const bassOffset = 192;
+    const sysH = Math.max(options.systemH || 300, bassOffset + 100);
     const height = systems.length * sysH + 38;
 
     container.innerHTML = '';
@@ -504,7 +507,7 @@ function renderParsedMusicXml(container, parsed, opts) {
         for (let mi = sys.start; mi <= sys.end; mi++) {
             const mw = noteArea * weights[mi - sys.start] / totalW + (mi === sys.start ? clefW : 0);
             const treble = new VF.Stave(x, top, mw);
-            const bass = new VF.Stave(x, top + 96, mw);
+            const bass = new VF.Stave(x, top + bassOffset, mw);
             if (mi === sys.start) {
                 treble.addClef('treble').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
                 bass.addClef('bass').addKeySignature(keyOpt.spec).addTimeSignature(timeSig);
@@ -542,8 +545,9 @@ function renderParsedMusicXml(container, parsed, opts) {
                     const durInfo = vexDurationInfo(nt.dur);
                     const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
                     if (nt.rest || !keys.length) {
-                        const rn = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: durInfo.duration + 'r', clef: clef });
+                        const rn = new VF.StaveNote({ keys: [hwRestKeyForVoice(voiceKey)], duration: durInfo.duration + 'r', clef: clef });
                         addVexDot(rn, durInfo);
+                        rn.setStyle({ fillStyle: HW_VOICE_COLORS[voiceKey], strokeStyle: HW_VOICE_COLORS[voiceKey] });
                         if (nt.fermata) {
                             try { rn.addArticulation(0, new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE)); } catch (e) { }
                         }
@@ -585,7 +589,7 @@ function renderParsedMusicXml(container, parsed, opts) {
                     const txt = String(t.text || '').trim();
                     if (txt === '(') x -= 18;
                     // 原谱括号在五线谱下方：staff 2 放到低音谱表下方
-                    const ty = t.staff === 2 ? top + 96 + 42 : top + 42;
+                    const ty = t.staff === 2 ? top + bassOffset + 42 : top + 42;
                     ctx.save();
                     ctx.setFont('SimHei', 24);
                     ctx.fillStyle = '#000';
@@ -1261,10 +1265,11 @@ function activityStart() {
         document.addEventListener(evt, activityMark, { passive: true });
     });
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden) { activityTick(); saveProgress(); }
+        if (document.hidden) { activityTick(); saveProgress(); if (typeof hwSaveDraftNow === 'function') hwSaveDraftNow(); }
         else { activityTracker.lastTickAt = Date.now(); }
     });
-    window.addEventListener('beforeunload', () => { activityTick(); saveProgress(); });
+    window.addEventListener('beforeunload', () => { activityTick(); saveProgress(); if (typeof hwSaveDraftNow === 'function') hwSaveDraftNow(); });
+    window.addEventListener('pagehide', () => { if (typeof hwSaveDraftNow === 'function') hwSaveDraftNow(); });
 }
 function renderZhengSanHub() {
     const container = document.getElementById('zheng-san-course-list');
@@ -2944,10 +2949,11 @@ function renderFourPartPracticeStaff() {
     container.innerHTML = '';
     const w = Math.min(Math.max(container.clientWidth - 12, 200), 1000);
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
-    renderer.resize(w, 250);
+    renderer.resize(w, 350);
     const ctx = renderer.getContext();
     const treble = new VF.Stave(20, 20, w - 20);
-    const bass = new VF.Stave(20, 120, w - 20);
+    // 高低音谱表间距加宽一倍：避免第 2 声部（A）与第 3 声部（T）符干交叉
+    const bass = new VF.Stave(20, 220, w - 20);
     treble.addClef('treble'); bass.addClef('bass');
     treble.setContext(ctx).draw(); bass.setContext(ctx).draw();
     new VF.StaveConnector(treble, bass).setType('brace').setContext(ctx).draw();
@@ -3878,6 +3884,14 @@ function handleModeSelection(mode) {
 const HW_VOICES = ['S', 'A', 'T', 'B'];
 const HW_VOICE_NAMES = { S: '女高', A: '女低', T: '男高', B: '男低' };
 const HW_VOICE_COLORS = { S: '#d32f2f', A: '#1976d2', T: '#388e3c', B: '#f57c00' };
+// 休止符按声部上下分开：上声部（S/T）放在第 4 线，下声部（A/B）放在第 2 线
+function hwRestKeyForVoice(v) {
+    if (v === 'S') return 'd/5';
+    if (v === 'A') return 'g/4';
+    if (v === 'T') return 'f/3';
+    if (v === 'B') return 'b/2';
+    return 'b/4';
+}
 const HW_DUR_BEATS = { w: 4, hd: 3, h: 2, qd: 1.5, q: 1, '8d': 0.75, '8': 0.5, '16': 0.25 };
 const HW_DUR_LABEL = { w: '全音符', hd: '附点二分', h: '二分音符', qd: '附点四分', q: '四分音符', '8d': '附点八分', '8': '八分音符', '16': '十六分音符' };
 const HW_UNIT_DURS = [['w', 16], ['hd', 12], ['h', 8], ['qd', 6], ['q', 4], ['8d', 3], ['8', 2], ['16', 1]];
@@ -3906,7 +3920,8 @@ const HW_KEY_OPTIONS = [
     { letter: 'f', acc: '', major: false, spec: 'Ab' }, { letter: 'b', acc: '♭', major: false, spec: 'Db' },
     { letter: 'e', acc: '♭', major: false, spec: 'Gb' }
 ];
-const HW_STAVE_X = 40, HW_TREBLE_Y = 30, HW_BASS_Y = 130, HW_SYSTEM_HEIGHT = 250, HW_CHORD_LABEL_OFFSET = 240;
+// 大谱表间距加宽一倍：高音谱表与低音谱表顶距 100 → 200，避免 A/T 声部符干交叉
+const HW_STAVE_X = 40, HW_TREBLE_Y = 30, HW_BASS_Y = 230, HW_SYSTEM_HEIGHT = 350, HW_CHORD_LABEL_OFFSET = 340;
 
 let hwState = null;
 function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
@@ -3922,13 +3937,160 @@ function hwResetState() {
     };
     if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
 }
+function hwSetStatus(msg, isError) { const el = document.getElementById('hw-status'); if (el) { el.textContent = msg; el.className = isError ? 'hw-status error' : 'hw-status'; } }
 function hwMeasureBeats() { return parseInt(hwState.timeSig.split('/')[0], 10); }
 function hwEnsureMeasure(i) { while (hwState.measures.length <= i) hwState.measures.push(hwNewMeasure()); }
-function hwSetStatus(msg, isError) { const el = document.getElementById('hw-status'); if (el) { el.textContent = msg; el.className = isError ? 'hw-status error' : 'hw-status'; } }
+function hwNormalizeMeasure(m) {
+    const src = (m && typeof m === 'object') ? m : {};
+    const vs = src.voices || {};
+    return {
+        voices: {
+            S: Array.isArray(vs.S) ? vs.S : [],
+            A: Array.isArray(vs.A) ? vs.A : [],
+            T: Array.isArray(vs.T) ? vs.T : [],
+            B: Array.isArray(vs.B) ? vs.B : []
+        },
+        chordLabels: Array.isArray(src.chordLabels) ? src.chordLabels : [],
+        texts: Array.isArray(src.texts) ? src.texts : []
+    };
+}
+function hwApplyDraftSnapshot(snap) {
+    if (!hwState || !snap) return false;
+    const clone = JSON.parse(JSON.stringify(snap));
+    hwState.measures = clone.measures.map(hwNormalizeMeasure);
+    hwState.ties = Array.isArray(clone.ties) ? clone.ties : [];
+    if (typeof clone.keyIndex === 'number' && HW_KEY_OPTIONS[clone.keyIndex]) hwState.keyIndex = clone.keyIndex;
+    hwState.keySet = clone.keySet !== false;
+    if (typeof clone.keyScored === 'boolean') hwState.keyScored = clone.keyScored;
+    if (clone.timeSig) hwState.timeSig = clone.timeSig;
+    if (clone.currentVoice && ['S', 'A', 'T', 'B'].includes(clone.currentVoice)) hwState.currentVoice = clone.currentVoice;
+    if (clone.currentDuration && HW_DUR_BEATS[clone.currentDuration]) hwState.currentDuration = clone.currentDuration;
+    if (clone.mode) hwState.mode = clone.mode;
+    hwState.lockVoice = clone.lockVoice || null;
+    if (clone.chordFunc) hwState.chordFunc = clone.chordFunc;
+    if (clone.chordInv) hwState.chordInv = clone.chordInv;
+    hwState.caret = (clone.caret && typeof clone.caret.m === 'number')
+        ? { m: clone.caret.m, beat: Number(clone.caret.beat) || 0 } : null;
+    hwState.checkResults = null;
+    hwState.undoStack = [];
+    const timeSel = document.getElementById('hw-time-select');
+    if (timeSel) timeSel.value = hwState.timeSig;
+    if (typeof hwBuildKeySelect === 'function') hwBuildKeySelect();
+    if (typeof hwBuildFuncButtons === 'function') hwBuildFuncButtons();
+    if (typeof hwBuildInvButtons === 'function') hwBuildInvButtons();
+    if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
+    document.querySelectorAll('#homework-content .voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
+    if (typeof hwSyncDurationUI === 'function') hwSyncDurationUI();
+    if (typeof hwSyncModeUI === 'function') hwSyncModeUI();
+    return true;
+}
+function hwClearCurrentDraft() {
+    if (!hwDraftContextId) return;
+    try { localStorage.removeItem(hwDraftStorageKey(hwDraftContextId)); } catch (e) { }
+    hwDraftDirty = false;
+}
+// 交卷后清理该次考试留下的主观题谱面草稿
+function hwClearDraftsByPrefix(prefix) {
+    try {
+        const uk = (typeof currentUserKey === 'function' && currentUserKey()) || 'anon';
+        const full = HW_DRAFT_PREFIX + uk + '_' + prefix;
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && k.indexOf(full) === 0) localStorage.removeItem(k);
+        }
+    } catch (e) { }
+}
+function hwSyncDurationUI() {
+    if (!hwState) return;
+    document.querySelectorAll('.dur-btn').forEach(b => b.classList.toggle('active', b.dataset.dur === hwState.currentDuration));
+    document.querySelectorAll('#hw-voice-float .vf-dur-btn').forEach(b => b.classList.toggle('active', b.dataset.dur === hwState.currentDuration));
+}
+function hwSyncModeUI() {
+    if (!hwState) return;
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === hwState.mode));
+    const restBtn = document.querySelector('#hw-voice-float .vf-rest-btn');
+    if (restBtn) restBtn.classList.toggle('active', hwState.mode === 'rest');
+}
+function hwSetDuration(dur) {
+    if (!hwState || !HW_DUR_BEATS[dur]) return;
+    hwState.currentDuration = dur;
+    hwSyncDurationUI();
+    hwUpdateStatus();
+    hwMarkDraftDirty();
+}
+// ==================== 作答自动暂存与恢复（防待机/关闭浏览器丢失） ====================
+const HW_DRAFT_PREFIX = 'harmony_hw_draft_';
+let hwDraftContextId = '';
+let hwDraftDirty = false;
+let hwDraftTimer = null;
+let hwDraftLastSavedAt = 0;
+function hwSimpleHash(s) {
+    let h = 0; const str = String(s || '');
+    for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    return Math.abs(h).toString(36);
+}
+function hwDraftStorageKey(id) {
+    const uk = (typeof currentUserKey === 'function' && currentUserKey()) || 'anon';
+    return HW_DRAFT_PREFIX + uk + '_' + id;
+}
+function hwSetDraftContext(id) {
+    hwDraftContextId = id || '';
+    hwDraftDirty = false;
+    clearTimeout(hwDraftTimer);
+    hwDraftTimer = null;
+}
+function hwDraftSnapshot() {
+    if (!hwState) return null;
+    return {
+        measures: JSON.parse(JSON.stringify(hwState.measures || [])),
+        ties: JSON.parse(JSON.stringify(hwState.ties || [])),
+        keyIndex: hwState.keyIndex,
+        keySet: hwState.keySet !== false,
+        keyScored: !!hwState.keyScored,
+        timeSig: hwState.timeSig,
+        currentVoice: hwState.currentVoice,
+        currentDuration: hwState.currentDuration,
+        mode: hwState.mode,
+        lockVoice: hwState.lockVoice || null,
+        chordFunc: hwState.chordFunc,
+        chordInv: hwState.chordInv,
+        caret: hwState.caret ? { m: hwState.caret.m, beat: hwState.caret.beat } : null,
+        question: hwCurrentQuestion || '',
+        exerciseIndex: hwCurrentExerciseIndex,
+        savedAt: Date.now()
+    };
+}
+function hwSaveDraftNow(force) {
+    if (!hwState || !hwDraftContextId) return false;
+    if (!force && !hwDraftDirty) return false;
+    try {
+        const snap = hwDraftSnapshot();
+        localStorage.setItem(hwDraftStorageKey(hwDraftContextId), JSON.stringify(snap));
+        hwDraftDirty = false;
+        hwDraftLastSavedAt = Date.now();
+        return true;
+    } catch (e) { return false; }
+}
+function hwDraftSaveSoon() {
+    if (!hwState || !hwDraftContextId || !hwDraftDirty) return;
+    clearTimeout(hwDraftTimer);
+    hwDraftTimer = setTimeout(() => { hwDraftTimer = null; hwSaveDraftNow(); }, 300);
+}
+function hwMarkDraftDirty() { hwDraftDirty = true; hwDraftSaveSoon(); }
+function hwLoadDraftSnapshot(id) {
+    if (!id) return null;
+    try {
+        const raw = localStorage.getItem(hwDraftStorageKey(id));
+        if (!raw) return null;
+        const snap = JSON.parse(raw);
+        if (!snap || !Array.isArray(snap.measures) || !snap.measures.length) return null;
+        return snap;
+    } catch (e) { return null; }
+}
 function hwNoteSpan(nt) { const d = HW_DUR_BEATS[nt.dur]; if (nt.tuplet) return [nt.beat, nt.beat + d * 2]; return [nt.beat, nt.beat + d]; }
 function hwNoteOverlaps(nt, start, durBeats) { const s = hwNoteSpan(nt); return s[0] < start + durBeats && start < s[1]; }
 function hwFindNoteAt(m, beat) { const v = hwState.currentVoice; return hwState.measures[m].voices[v].find(nt => { const s = hwNoteSpan(nt); return s[0] <= beat && beat < s[1]; }) || null; }
-function hwSnapshot() { hwState.checkResults = null; hwState.undoStack.push({ measures: JSON.parse(JSON.stringify(hwState.measures)), ties: JSON.parse(JSON.stringify(hwState.ties)), timeSig: hwState.timeSig }); if (hwState.undoStack.length > 50) hwState.undoStack.shift(); }
+function hwSnapshot() { hwState.checkResults = null; hwState.undoStack.push({ measures: JSON.parse(JSON.stringify(hwState.measures)), ties: JSON.parse(JSON.stringify(hwState.ties)), timeSig: hwState.timeSig }); if (hwState.undoStack.length > 50) hwState.undoStack.shift(); hwMarkDraftDirty(); }
 function hwUnitsOfDur(d) { return Math.round(HW_DUR_BEATS[d] * 4); }
 function hwSplitDuration(startM, startBeat, dur) {
     const beats = hwMeasureBeats(); const segs = []; let m = startM, b = startBeat, left = hwUnitsOfDur(dur);
@@ -4015,7 +4177,7 @@ function hwRender() {
 
     systems.forEach((sys, r) => {
         const sysTop = r * HW_SYSTEM_HEIGHT + 15;
-        const sysBottom = r * HW_SYSTEM_HEIGHT + 215;
+        const sysBottom = r * HW_SYSTEM_HEIGHT + (HW_BASS_Y + 85);
         const sysTrebleY = r * HW_SYSTEM_HEIGHT + HW_TREBLE_Y;
         const sysBassY = r * HW_SYSTEM_HEIGHT + HW_BASS_Y;
         hwState.ui.systems.push({ y1: sysTop, y2: sysBottom + 40, measures: [] });
@@ -4093,8 +4255,9 @@ function hwRender() {
                     const keys = (nt.pitches && nt.pitches.length ? nt.pitches : (nt.pitch ? [nt.pitch] : [])).filter(Boolean);
                     const durInfo = vexDurationInfo(nt.dur);
                     if (nt.rest || !keys.length) {
-                        note = new VF.StaveNote({ keys: [clef === 'treble' ? 'b/4' : 'd/3'], duration: durInfo.duration + 'r', clef });
+                        note = new VF.StaveNote({ keys: [hwRestKeyForVoice(v)], duration: durInfo.duration + 'r', clef });
                         addVexDot(note, durInfo);
+                        note.setStyle({ fillStyle: HW_VOICE_COLORS[v], strokeStyle: HW_VOICE_COLORS[v] });
                     } else {
                         note = new VF.StaveNote({ keys: keys, duration: durInfo.duration, clef });
                         addVexDot(note, durInfo);
@@ -4177,8 +4340,8 @@ function hwRender() {
                 let x = (g.beatXs && g.beatXs[idx]) || (g.x1 + 8);
                 const txt = String(t.text || '').trim();
                 if (txt === '(') x -= 18;
-                // 原谱文字在五线谱下方
-                const ty = t.staff === 2 ? g.sysTop + 115 + 42 : g.sysTop + 85;
+                // 原谱文字在五线谱下方（staff 2 跟随低音谱表位置，避免谱表加宽后错位）
+                const ty = t.staff === 2 ? g.sysTop + (HW_BASS_Y - 15) + 42 : g.sysTop + 85;
                 ctx.save();
                 ctx.setFont('SimHei', 24);
                 ctx.fillStyle = '#000';
@@ -4212,6 +4375,7 @@ function hwRender() {
     hwDrawChordLabels();
     hwDrawCheckResults();
     hwUpdateStatus();
+    hwDraftSaveSoon();
     if (hwScrollEl) hwScrollEl.scrollTop = savedScrollTop;
 }
 // 钢琴展开时，把习题内容滚到"五线谱在钢琴上方"的状态。
@@ -4322,6 +4486,7 @@ function hwDrawCheckResults() {
         t.setAttribute('text-anchor', 'middle'); t.setAttribute('font-size', '16'); t.setAttribute('font-weight', 'bold');
         t.setAttribute('fill', r.ok ? '#2e7d32' : '#c62828');
         t.textContent = r.ok ? '✓' : '✗';
+        // （逐和弦分数已在 hwCheckChord 限制在 0~5）
         svg.appendChild(t);
     });
 }
@@ -4373,6 +4538,7 @@ function hwSetVoice(voice) {
     document.querySelectorAll('#homework-content .voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
     hwSyncVoiceFloat();
     hwUpdateStatus();
+    hwMarkDraftDirty();
 }
 // 声部浮动按钮：只在「课后习题/答题」页且钢琴展开时出现，位置贴在钢琴上沿
 function hwSyncVoiceFloat() {
@@ -4384,13 +4550,15 @@ function hwSyncVoiceFloat() {
     const visible = content.style.display !== 'none' && !!learnPage && learnPage.classList.contains('active');
     const pianoOpen = !wrapper.classList.contains('piano-hidden');
     bar.classList.toggle('show', visible && pianoOpen);
-    bar.querySelectorAll('.vf-btn').forEach(b => {
+    bar.querySelectorAll('.vf-btn[data-voice]').forEach(b => {
         const v = b.dataset.voice;
         b.classList.toggle('active', v === hwState.currentVoice);
         const locked = hwVoiceLocked(v);
         b.classList.toggle('locked', locked);
         b.disabled = locked;
     });
+    if (typeof hwSyncDurationUI === 'function') hwSyncDurationUI();
+    if (typeof hwSyncModeUI === 'function') hwSyncModeUI();
 }
 function hwInsertNote(pitch) {
     if (!hwState.caret) { hwSetStatus('请先点击谱面选择拍位', true); return; }
@@ -4429,6 +4597,12 @@ function hwInsertRestAt(m, beat) {
     if (nm >= hwState.measures.length) hwState.caret = null;
     else hwState.caret = { m: nm, beat: nb };
     hwRender();
+}
+// 快捷栏「休」键：在当前光标（虚线）位置按当前声部/时值插入休止符
+function hwInsertRestAtCaret() {
+    if (!hwState) return;
+    if (!hwState.caret) { hwSetStatus('请先点击谱面选择拍位（虚线位置），再点「休」', true); return; }
+    hwInsertRestAt(hwState.caret.m, hwState.caret.beat);
 }
 function hwDeleteAt(m, beat) {
     if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，不能删除', true); return; }
@@ -4472,10 +4646,12 @@ function hwUndo() {
     hwState.measures = snap.measures;
     hwState.ties = snap.ties;
     hwState.caret = null; hwState.tieStart = null;
+    hwMarkDraftDirty();
     hwRender();
 }
 function hwClearAll() {
     if (!confirm('确定清空当前课后习题吗？')) return;
+    hwClearCurrentDraft();
     hwResetState();
     hwBuildKeySelect();
     hwBuildFuncButtons();
@@ -4570,13 +4746,18 @@ function hwIntervalCategory(a, b) {
 }
 function hwCheckChord(m, lbl) {
     const errors = [];
-    let score = 0;
+    const zeroParts = () => ({ A: 0, T: 0, B: 0, label: 0 });
     const chord = hwChordFromBeat(m, lbl.beat);
-    if (chord.missing) { errors.push('该拍位四声部不完整'); return { m, beat: lbl.beat, ok: false, errors, score: 0 }; }
+    if (chord.missing) {
+        errors.push('该拍位四声部不完整');
+        return { m, beat: lbl.beat, ok: false, errors, parts: zeroParts(), score: 0 };
+    }
     const parsed = chord.parsed;
     const ident = hwIdentifyChord(parsed);
-    if (ident.root == null) { errors.push('无法识别为和弦'); return { m, beat: lbl.beat, ok: false, errors, score: 0 }; }
-    score = 4; // 四声部完整且构成合法和弦：音部分 4 分
+    if (ident.root == null) {
+        errors.push('无法识别为和弦');
+        return { m, beat: lbl.beat, ok: false, errors, parts: zeroParts(), score: 0 };
+    }
     const tonic = hwKeyTonicPc();
     const deg = ((ident.root - tonic) % 12 + 12) % 12;
     const majorKey = HW_KEY_OPTIONS[hwState.keyIndex].major;
@@ -4608,42 +4789,283 @@ function hwCheckChord(m, lbl) {
     }
     const info = { func: actualFunc, inv: actualInv, third, fifth };
     const [S, A, T, B] = parsed.map(p => p.midi);
-    if (S < A || A < T || T < B) { errors.push('声部交叉'); score -= 1; }
-    if (S - A > 12) { errors.push('高音-中音＞八度'); score -= 1; }
-    if (A - T > 12) { errors.push('中音-次中音＞八度'); score -= 1; }
-    if (T - B > 24) { errors.push('次中音-低音＞两个八度'); score -= 1; }
+    const voiceNames = ['S', 'A', 'T', 'B'];
+    const pcs = voiceNames.map((v, i) => parsed[i].pc);
+    // 每个和弦由第 2、3、4 声部音（A/T/B）及和弦标记 4 项平分分值（原位旋律声部 S 是题目给定，不计分）
+    const parts = { A: 1, T: 1, B: 1, label: 0 };
+    const failVoice = v => { if (v === 'A' || v === 'T' || v === 'B') parts[v] = 0; };
+    // 声部交错（同拍位上下声部高低颠倒）
+    if (S < A) { errors.push('声部交错（女低高于女高）'); failVoice('A'); }
+    if (A < T) { errors.push('声部交错（男高高于女低）'); failVoice('T'); }
+    if (T < B) { errors.push('声部交错（男低高于男高）'); failVoice('B'); }
+    // 声部间距
+    if (S - A > 12) { errors.push('高音-中音＞八度'); failVoice('A'); }
+    if (A - T > 12) { errors.push('中音-次中音＞八度'); failVoice('T'); }
+    if (T - B > 24) { errors.push('次中音-低音＞两个八度'); failVoice('B'); }
+    // 低音与和弦标记相符
     const expectedBass = hwExpectedBassPc(lbl.func, lbl.inv);
-    if (expectedBass != null && bass.pc !== expectedBass) { errors.push('低音错'); score -= 1; }
-    if (hwCheckLabelMatch(lbl, info)) { score += 1; } // 标记正确 +1 分
+    if (expectedBass != null && bass.pc !== expectedBass) { errors.push('低音错'); failVoice('B'); }
+    if (hwCheckLabelMatch(lbl, info)) parts.label = 1;
     else errors.push('标记与和弦不符');
+    // 重复音规则：定位重复音所在声部，只扣该声部的份额
+    const bassIdx = parsed.reduce((mi, p, i) => p.midi < parsed[mi].midi ? i : mi, 0);
+    const dupVoiceWithPc = pc => {
+        const cands = voiceNames.map((v, i) => ({ v, i })).filter(o => o.i !== bassIdx && pcs[o.i] === pc);
+        const scored = cands.find(o => o.v !== 'S');
+        if (scored) return scored.v;
+        return cands.length ? cands[0].v : null;
+    };
     const doubled = hwDoubledPc(parsed);
     if (ident.kind === 'triad' && doubled != null) {
         const leading = ((tonic + 11) % 12 + 12) % 12;
-        if (info.inv === '6' && doubled === info.third) { errors.push('六和弦重复了三音'); score -= 1; }
-        if (info.inv === '64' && doubled !== info.fifth) { errors.push('四六和弦应重复五音'); score -= 1; }
-        if (info.inv === 'none' && doubled === leading) { errors.push('重复了导音'); score -= 1; }
+        if (info.inv === '6' && doubled === info.third) {
+            errors.push('六和弦重复了三音');
+            failVoice(dupVoiceWithPc(doubled) || 'A');
+        }
+        if (info.inv === '64' && doubled !== info.fifth) {
+            errors.push('四六和弦应重复五音');
+            failVoice(dupVoiceWithPc(doubled) || 'A');
+        }
+        if (info.inv === 'none' && doubled === leading) {
+            errors.push('重复了导音');
+            failVoice(dupVoiceWithPc(doubled) || 'A');
+        }
     }
-    return { m, beat: lbl.beat, ok: errors.length === 0, errors, score: Math.max(0, score) };
+    const score = Math.round((parts.A + parts.T + parts.B + parts.label) * 1.25 * 100) / 100;
+    return { m, beat: lbl.beat, ok: errors.length === 0, errors, parts, score };
+}
+// 和弦 4 项（A/T/B 声部音 + 和弦标记）得分比例（0~1），兼容旧版只有 score 的记录
+function hwChordPartsRatio(r) {
+    if (r && r.parts) {
+        const p = r.parts;
+        const sum = (Number(p.A) || 0) + (Number(p.T) || 0) + (Number(p.B) || 0) + (Number(p.label) || 0);
+        return Math.max(0, Math.min(1, sum / 4));
+    }
+    return Math.max(0, Math.min(1, (Number(r && r.score) || 0) / 5));
+}
+function hwFmtScore(n) { return String(Math.round((Number(n) || 0) * 100) / 100); }
+function hwPartsFlagText(r) {
+    if (!r || !r.parts) return '';
+    const p = r.parts;
+    return ' [A' + (p.A ? '✓' : '✗') + ' T' + (p.T ? '✓' : '✗') + ' B' + (p.B ? '✓' : '✗') + ' 标记' + (p.label ? '✓' : '✗') + ']';
+}
+// ==================== 配和声题：必答和弦位 + 长音拆分扩展和弦位 ====================
+// 必答位：锁定旋律声部中每个非休止音符的起拍位置（不区分弱起，全部强制配和弦）
+function hwHarmonizeRequiredSlots() {
+    const lock = (hwState && hwState.lockVoice) || null;
+    if (!lock) return [];
+    const slots = [];
+    const seen = new Set();
+    hwState.measures.forEach((measure, mi) => {
+        const notes = ((measure.voices && measure.voices[lock]) || []).slice()
+            .sort((a, b) => (Number(a.beat) || 0) - (Number(b.beat) || 0));
+        notes.forEach(nt => {
+            if (!nt || nt.rest) return;
+            const hasPitch = !!nt.pitch || (Array.isArray(nt.pitches) && nt.pitches.length);
+            if (!hasPitch) return;
+            const beat = Number(nt.beat) || 0;
+            const key = mi + ':' + Math.round(beat * 100);
+            if (seen.has(key)) return;
+            seen.add(key);
+            slots.push({ m: mi, beat: beat, gridBeat: Math.round(beat * 4) / 4 });
+        });
+    });
+    return slots.sort((a, b) => (a.m - b.m) || (a.beat - b.beat));
+}
+// 锁定旋律声部每个音的发声区间（用于判断“长音内的扩展和弦标记”）
+function hwMelodyNoteSpans() {
+    const lock = (hwState && hwState.lockVoice) || null;
+    const spans = {};
+    if (!lock) return spans;
+    hwState.measures.forEach((measure, mi) => {
+        spans[mi] = [];
+        ((measure.voices && measure.voices[lock]) || []).forEach(nt => {
+            if (!nt || nt.rest) return;
+            const hasPitch = !!nt.pitch || (Array.isArray(nt.pitches) && nt.pitches.length);
+            if (!hasPitch) return;
+            const start = Number(nt.beat) || 0;
+            const dur = (typeof HW_DUR_BEATS !== 'undefined' && HW_DUR_BEATS[nt.dur]) || 1;
+            spans[mi].push({ start: start, end: start + dur });
+        });
+    });
+    return spans;
+}
+function hwMissingLabelResult(slot) {
+    return {
+        m: slot.m, beat: slot.beat, ok: false, required: true, missingLabel: true,
+        errors: ['缺少和弦标记（该音必须配和弦）'],
+        parts: { A: 0, T: 0, B: 0, label: 0 }, score: 0
+    };
+}
+function hwHarmonizeCrashResult(m, beat, e) {
+    return {
+        m: m, beat: beat, ok: false,
+        errors: ['检查出错：' + (e && e.message ? e.message : '')],
+        parts: { A: 0, T: 0, B: 0, label: 0 }, score: 0
+    };
+}
+// 生成配和声题检查列表：每个必答位一条（缺标记补 0 分条目）；长音内部额外标记作为“扩展和弦”正常计分；
+// 落在休止符/无旋律音位置上的标记记入 ignoredCount，不计分。
+function hwBuildHarmonizeCheckList() {
+    const slots = hwHarmonizeRequiredSlots();
+    const spans = hwMelodyNoteSpans();
+    const labelsByMeasure = {};
+    hwState.measures.forEach((measure, mi) => {
+        const arr = ((measure.chordLabels || [])).slice()
+            .sort((a, b) => (Number(a.beat) || 0) - (Number(b.beat) || 0));
+        labelsByMeasure[mi] = arr.map(lbl => ({ lbl: lbl, beat: Number(lbl.beat) || 0, used: false }));
+    });
+    const results = [];
+    let optionalCount = 0, ignoredCount = 0;
+    // 必答位：按锁定旋律每个音的起拍匹配学生标记
+    slots.forEach(slot => {
+        const bucket = labelsByMeasure[slot.m] || [];
+        let bestIdx = -1, bestDiff = Infinity;
+        bucket.forEach((item, idx) => {
+            if (item.used) return;
+            const d = Math.abs(item.beat - slot.gridBeat);
+            if (d < bestDiff) { bestDiff = d; bestIdx = idx; }
+        });
+        if (bestIdx >= 0 && bestDiff <= 0.13) {
+            const item = bucket[bestIdx];
+            item.used = true;
+            const lbl = Object.assign({}, item.lbl, { beat: slot.beat });
+            let res;
+            try { res = hwCheckChord(slot.m, lbl); } catch (e) { res = hwHarmonizeCrashResult(slot.m, slot.beat, e); }
+            res.required = true;
+            results.push(res);
+        } else {
+            results.push(hwMissingLabelResult(slot));
+        }
+    });
+    // 其余未使用的标记：位于长时值旋律音持续期间内 → 扩展和弦计分；否则忽略并提示
+    Object.keys(labelsByMeasure).forEach(miStr => {
+        const mi = Number(miStr);
+        const bucket = labelsByMeasure[mi] || [];
+        bucket.forEach(item => {
+            if (item.used) return;
+            const b = item.beat;
+            const inSpan = (spans[mi] || []).some(sp => b > sp.start + 0.01 && b < sp.end - 0.01);
+            if (!inSpan) { ignoredCount++; return; }
+            let res;
+            try { res = hwCheckChord(mi, item.lbl); } catch (e) { res = hwHarmonizeCrashResult(mi, b, e); }
+            res.required = false;
+            res.optional = true;
+            optionalCount++;
+            results.push(res);
+        });
+    });
+    results.sort((a, b) => (a.m - b.m) || ((Number(a.beat) || 0) - (Number(b.beat) || 0)));
+    return { results, requiredCount: slots.length, optionalCount, ignoredCount };
+}
+
+// 统一算分：作业每题每和弦 5 分；考试配和声题按「总分 - 调性2分」÷ 和弦数，每和弦再由 A/T/B/标记 4 项平分
+function hwScoreBreakdown(results) {
+    const list = (results || []).filter(Boolean).slice()
+        .sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0)));
+    const quizCfg = (typeof window.__hwQuizCheck === 'object' && window.__hwQuizCheck) ? window.__hwQuizCheck : null;
+    if (quizCfg && quizCfg.type === 'harmonize' && Number(quizCfg.fullScore) > 0) {
+        const full = Number(quizCfg.fullScore) || 0;
+        const keyPoints = Math.max(0, Number(quizCfg.keyPoints) || 0);
+        const chordCount = list.length || 1;
+        const chordPool = Math.max(0, full - keyPoints);
+        const perChord = chordPool / chordCount;
+        const keyGot = (keyPoints > 0 && hwState && hwState.keySet !== false && hwState.keyIndex === quizCfg.expectedKey) ? keyPoints : 0;
+        const chords = list.map(r => ({
+            r: r,
+            loc: '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍',
+            got: perChord * hwChordPartsRatio(r)
+        }));
+        const reqCount = list.filter(r => r.required !== false).length;
+        const optCount = list.filter(r => r.optional).length;
+        const metaIgnored = (hwState && hwState.harmonizeCheckMeta && typeof hwState.harmonizeCheckMeta.ignoredCount === 'number') ? hwState.harmonizeCheckMeta.ignoredCount : 0;
+        const total = Math.max(0, Math.min(full, Math.round((keyGot + chords.reduce((s, c) => s + c.got, 0)) * 100) / 100));
+        return { quiz: true, mode: 'harmonize', total, full, keyPoints, keyGot, chordCount, requiredCount: reqCount, optionalCount: optCount, perChord, chords, ignored: metaIgnored };
+    }
+    if (quizCfg && typeof quizCfg.maxChords === 'number' && quizCfg.maxChords >= 0) {
+        const shown = list.slice(0, quizCfg.maxChords);
+        const ignored = list.length - shown.length;
+        const chords = shown.map(r => ({
+            r: r,
+            loc: '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍',
+            got: Math.max(0, Math.min(5, Number(r.score) || 0))
+        }));
+        return {
+            quiz: true, mode: quizCfg.type || 'link',
+            total: chords.reduce((s, c) => s + c.got, 0),
+            full: shown.length * 5,
+            chords, ignored
+        };
+    }
+    const chords = list.map(r => ({
+        r: r,
+        loc: '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍',
+        got: Math.max(0, Math.min(5, Number(r.score) || 0))
+    }));
+    return {
+        quiz: false, total: chords.reduce((s, c) => s + c.got, 0),
+        full: chords.length * 5, chords, ignored: 0
+    };
 }
 function hwRunCheck() {
+    const quizCfg = (typeof window.__hwQuizCheck === 'object' && window.__hwQuizCheck) ? window.__hwQuizCheck : null;
     const labeled = [];
     hwState.measures.forEach((measure, mi) => { measure.chordLabels.forEach(lbl => labeled.push({ m: mi, lbl })); });
     labeled.sort((a, b) => (a.m - b.m) || (a.lbl.beat - b.lbl.beat));
-    const results = labeled.map(item => {
+    let results = [];
+    if (quizCfg && quizCfg.type === 'harmonize' && hwState.lockVoice) {
+        // 配和声题：按锁定旋律的必答音位 + 长音内扩展和弦生成完整检查列表（缺标记也会补 0 分条目，保证分母固定）
+        const built = hwBuildHarmonizeCheckList();
+        results = built.results;
+        hwState.harmonizeCheckMeta = {
+            requiredCount: built.requiredCount,
+            optionalCount: built.optionalCount,
+            ignoredCount: built.ignoredCount
+        };
+        quizCfg.requiredChordCount = built.requiredCount;
+        quizCfg.optionalChordCount = built.optionalCount;
+        quizCfg.ignoredChordCount = built.ignoredCount;
+    } else {
+        hwState.harmonizeCheckMeta = null;
+        results = labeled.map(item => {
+            try {
+                return hwCheckChord(item.m, item.lbl);
+            } catch (e) {
+                return { m: item.m, beat: item.lbl.beat, ok: false, errors: ['检查出错：' + (e && e.message ? e.message : '')], parts: { A: 0, T: 0, B: 0, label: 0 }, score: 0 };
+            }
+        });
+    }
+    const voiceNames = ['S', 'A', 'T', 'B'];
+    const failVoiceInResult = (res, v) => {
+        if (res && res.parts && (v === 'A' || v === 'T' || v === 'B')) res.parts[v] = 0;
+    };
+    const addConnError = (res, msg, voices) => {
+        if (!res) return;
+        if (!res.errors) res.errors = [];
+        if (res.errors.indexOf(msg) < 0) res.errors.push(msg);
+        (voices || []).forEach(v => failVoiceInResult(res, v));
+    };
+    const recompute = res => {
+        if (!res) return;
+        if (res.parts) res.score = Math.round((res.parts.A + res.parts.T + res.parts.B + res.parts.label) * 1.25 * 100) / 100;
+        res.ok = !(res.errors && res.errors.length);
+    };
+    for (let i = 1; i < results.length; i++) {
         try {
-            return hwCheckChord(item.m, item.lbl);
-        } catch (e) {
-            return { m: item.m, beat: item.lbl.beat, ok: false, errors: ['检查出错：' + (e && e.message ? e.message : '')] };
-        }
-    });
-    for (let i = 1; i < labeled.length; i++) {
-        try {
-            const pChord = hwChordFromBeat(labeled[i - 1].m, labeled[i - 1].lbl.beat);
-            const cChord = hwChordFromBeat(labeled[i].m, labeled[i].lbl.beat);
-            if (pChord.missing || cChord.missing) continue;
+            const prevR = results[i - 1], curR = results[i];
+            if (!prevR || !curR || prevR.missingLabel || curR.missingLabel) { recompute(curR); continue; }
+            const pChord = hwChordFromBeat(prevR.m, prevR.beat);
+            const cChord = hwChordFromBeat(curR.m, curR.beat);
+            if (pChord.missing || cChord.missing) { recompute(curR); continue; }
             const pv = pChord.parsed, cv = cChord.parsed;
+            const motions = cv.map((p, idx) => p.midi - pv[idx].midi);
+            const cur = curR;
+            // 四部同向（四个声部全部同向移动，禁止）
+            if (motions.every(d => d > 0) || motions.every(d => d < 0)) {
+                addConnError(cur, '四部同向（禁止）', ['A', 'T', 'B']);
+            }
+            // 任意两声部之间：平行五/八度、反向五/八度
             const pairs = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
-            let parallel = false;
             pairs.forEach(([x, y]) => {
                 const c1 = hwIntervalCategory(pv[x].midi, pv[y].midi);
                 const c2 = hwIntervalCategory(cv[x].midi, cv[y].midi);
@@ -4651,12 +5073,34 @@ function hwRunCheck() {
                 const fifthPair = (c1 === 'p5' && c2 === 'p5');
                 const octavePair = ((c1 === 'octave' || c1 === 'unison') && (c2 === 'octave' || c2 === 'unison'));
                 if (!fifthPair && !octavePair) return;
-                const d1 = cv[x].midi - pv[x].midi;
-                const d2 = cv[y].midi - pv[y].midi;
-                if (d1 !== 0 && d2 !== 0 && ((d1 > 0 && d2 > 0) || (d1 < 0 && d2 < 0))) parallel = true;
+                const d1 = motions[x], d2 = motions[y];
+                const sameDir = d1 !== 0 && d2 !== 0 && ((d1 > 0 && d2 > 0) || (d1 < 0 && d2 < 0));
+                const oppDir = d1 !== 0 && d2 !== 0 && ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0));
+                const failVoices = [voiceNames[x], voiceNames[y]].filter(v => v !== 'S');
+                const names = voiceNames[x] + '与' + voiceNames[y] + '声部';
+                if (sameDir) addConnError(cur, '平行' + (fifthPair ? '五' : '八') + '度（' + names + '）', failVoices);
+                else if (oppDir) addConnError(cur, '反向' + (fifthPair ? '五' : '八') + '度（' + names + '）', failVoices);
             });
-            if (parallel && results[i] && results[i].errors) { results[i].errors.push('与前和弦平行五/八度'); results[i].ok = false; results[i].score = Math.max(0, (results[i].score || 0) - 1); }
-        } catch (e) { /* 单个和弦的平行检测失败不影响整体 */ }
+            // 声部超越：相邻声部超过前一个和弦中相邻声部的音高
+            [[0, 1], [1, 2], [2, 3]].forEach(([u, l]) => {
+                if (cv[l].midi > pv[u].midi) {
+                    addConnError(cur, '声部超越（' + voiceNames[l] + '高于前' + voiceNames[u] + '）', [voiceNames[l], voiceNames[u]].filter(v => v !== 'S'));
+                }
+                if (cv[u].midi < pv[l].midi) {
+                    addConnError(cur, '声部超越（' + voiceNames[u] + '低于前' + voiceNames[l] + '）', [voiceNames[u], voiceNames[l]].filter(v => v !== 'S'));
+                }
+            });
+            // 隐伏五/八度：外声部同向进入五/八度，且高声部跳进
+            const outerBefore = hwIntervalCategory(pv[0].midi, pv[3].midi);
+            const outerAfter = hwIntervalCategory(cv[0].midi, cv[3].midi);
+            const targetPerf = (outerAfter === 'p5' || outerAfter === 'octave' || outerAfter === 'unison');
+            const prevPerf = (outerBefore === 'p5' || outerBefore === 'octave' || outerBefore === 'unison');
+            const dS = motions[0], dB = motions[3];
+            if (targetPerf && !prevPerf && dS !== 0 && dB !== 0 && ((dS > 0 && dB > 0) || (dS < 0 && dB < 0)) && Math.abs(dS) > 2) {
+                addConnError(cur, '隐伏' + (outerAfter === 'p5' ? '五' : '八') + '度（外声部）', ['B']);
+            }
+        } catch (e) { /* 单个和弦的连接检测失败不影响整体 */ }
+        recompute(results[i]);
     }
     hwState.checkResults = results;
     hwRender();
@@ -4682,23 +5126,26 @@ function hwShowCheckSummary(results) {
     const el = document.getElementById('hw-check-summary');
     if (!el) return;
     if (!results.length) { el.innerHTML = '<div>尚未放置和弦标记，无法检查。请先用「标记」模式点拍位放置 T/S/D。</div>'; return; }
-    let shown = results, extra = 0;
-    const quizCfg = (typeof window.__hwQuizCheck === 'object' && window.__hwQuizCheck) ? window.__hwQuizCheck : null;
-    if (quizCfg && typeof quizCfg.maxChords === 'number' && quizCfg.maxChords >= 0) {
-        // 考试连接题等固定和弦数量的题目：只评前 N 个和弦，多余标记不参与计分（只减标记分，不误扣音分）
-        shown = results.slice().sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0))).slice(0, quizCfg.maxChords);
-        extra = results.length - shown.length;
+    const b = hwScoreBreakdown(results);
+    let header = '<div class="hw-score-total">总分：' + hwFmtScore(b.total) + ' / ' + hwFmtScore(b.full) + ' 分</div>';
+    if (b.mode === 'harmonize') {
+        const countText = (b.optionalCount > 0)
+            ? ('必答和弦位 ' + b.requiredCount + ' 个 + 扩展和弦位 ' + b.optionalCount + ' 个 = ' + b.chordCount + ' 个和弦')
+            : ('必答和弦位 ' + b.requiredCount + ' 个');
+        header += '<div class="hw-score-sub">调式调性：' + hwFmtScore(b.keyGot) + ' / ' + hwFmtScore(b.keyPoints)
+            + ' 分；' + countText + '，每个和弦 ' + hwFmtScore(b.perChord)
+            + ' 分（A/T/B 声部音与和弦标记各占 1/4）</div>';
     }
-    const total = shown.reduce((sum, r) => sum + (r && r.score ? r.score : 0), 0);
-    const full = shown.length * 5;
-    const header = '<div class="hw-score-total">总分：' + total + ' / ' + full + ' 分</div>';
-    el.innerHTML = header + shown.map(r => {
+    el.innerHTML = header + b.chords.map(c => {
+        const r = c.r;
         if (!r) return '';
-        const loc = '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍';
-        const s = r.score != null ? r.score : 0;
-        if (r.ok) return '<div class="hw-ok">✓ ' + loc + '：正确（' + s + '分）</div>';
-        return '<div class="hw-bad">✗ ' + loc + '：' + (r.errors || []).join('；') + '（' + s + '分）</div>';
-    }).join('') + (extra > 0 ? '<div class="hw-bad">⚠ 检测到 ' + extra + ' 个多余和弦标记，不计分（只减标记分，不影响音分）</div>' : '');
+        const flags = hwPartsFlagText(r);
+        const s = hwFmtScore(c.got);
+        const optTag = r.optional ? '（扩展和弦）' : '';
+        const mark = r.optional ? '＋' : (r.ok ? '✓' : '✗');
+        if (r.ok) return '<div class="hw-ok">' + mark + ' ' + c.loc + optTag + '：正确' + flags + '（' + s + '分）</div>';
+        return '<div class="hw-bad">' + mark + ' ' + c.loc + optTag + '：' + (r.errors || []).join('；') + flags + '（' + s + '分）</div>';
+    }).join('') + (b.ignored > 0 ? '<div class="hw-bad">⚠ 有 ' + b.ignored + ' 个标记不在旋律音上（或落在休止符处），未计分</div>' : '');
 }
 let hwPlaybackAnimId = null;
 let hwPlaybackCursorEl = null;
@@ -4810,18 +5257,24 @@ function hwExportImage() {
     const qLines = qText ? Math.max(1, Math.ceil(probe.measureText('题目：' + qText).width / maxTextW)) : 0;
 
     // —— 计分信息（若已点击「检查」）：得分 + 逐拍评价 ——
-    const checkResults = (hwState.checkResults || []).filter(Boolean);
+    const rawCheckResults = (hwState.checkResults || []).filter(Boolean);
     const scoreLines = [];
-    if (checkResults.length) {
-        const total = checkResults.reduce((s, r) => s + (r.score || 0), 0);
-        const full = checkResults.length * 5;
-        scoreLines.push('得分：' + total + ' / ' + full + ' 分');
-        checkResults.forEach(r => {
-            const loc = '第' + (r.m + 1) + '小节 第' + (Math.floor(r.beat) + 1) + '拍';
-            const s = r.score != null ? r.score : 0;
-            if (r.ok) scoreLines.push('✓ ' + loc + '：正确（' + s + '分）');
-            else scoreLines.push('✗ ' + loc + '：' + (r.errors || []).join('；') + '（' + s + '分）');
+    if (rawCheckResults.length) {
+        const b = hwScoreBreakdown(rawCheckResults);
+        scoreLines.push('得分：' + hwFmtScore(b.total) + ' / ' + hwFmtScore(b.full) + ' 分');
+        if (b.mode === 'harmonize') {
+            scoreLines.push('调式调性：' + hwFmtScore(b.keyGot) + ' / ' + hwFmtScore(b.keyPoints) + ' 分；共 ' + b.chordCount
+                + ' 个和弦，每个和弦 ' + hwFmtScore(b.perChord) + ' 分（A/T/B 与标记各 1/4）');
+        }
+        b.chords.forEach(c => {
+            const r = c.r;
+            if (!r) return;
+            const flags = hwPartsFlagText(r);
+            const s = hwFmtScore(c.got);
+            if (r.ok) scoreLines.push('✓ ' + c.loc + '：正确' + flags + '（' + s + '分）');
+            else scoreLines.push('✗ ' + c.loc + '：' + (r.errors || []).join('；') + flags + '（' + s + '分）');
         });
+        if (b.ignored > 0) scoreLines.push('⚠ 另有 ' + b.ignored + ' 个多余和弦标记不计分');
     }
 
     const headH = 90 + qLines * 20 + scoreLines.length * 18;
@@ -5136,6 +5589,9 @@ function hwOpenHomeworkEditor(questionText, exerciseIndex) {
     if (!appState.userInfo.saved) { alert('请先保存学生信息'); return; }
     hwCurrentQuestion = questionText || '';
     hwCurrentExerciseIndex = (typeof exerciseIndex === 'number') ? exerciseIndex : -1;
+    const chId = appState.currentChapter ? appState.currentChapter.id : '';
+    const draftId = 'hw_' + chId + '_' + hwCurrentExerciseIndex + '_' + hwSimpleHash(hwCurrentQuestion);
+    hwSetDraftContext(draftId);
     hwResetState();
     hwBuildKeySelect();
     hwBuildFuncButtons();
@@ -5145,7 +5601,13 @@ function hwOpenHomeworkEditor(questionText, exerciseIndex) {
     document.getElementById('homework-content').style.display = 'block';
     appState.currentMode = 'homework';
     hwRenderQuestion();
+    const snap = hwLoadDraftSnapshot(draftId);
+    const restored = !!(snap && hwApplyDraftSnapshot(snap));
     hwRender();
+    if (restored) {
+        hwSetStatus('✅ 已恢复上次暂存内容，可继续作答（点「清空」可重新开始）');
+        hwDraftDirty = true; // 草稿已存在，后续保持可由暂存覆盖
+    }
 }
 // 配和声题：把 MusicXML 里给出的旋律声部填进编辑器并锁定（学生只写其余声部）
 function hwApplyMelodyPrefill(parsed) {
@@ -5172,6 +5634,8 @@ function hwOpenAnalysisEditor(chapter, item, parsed) {
     if (!appState.userInfo.saved) { alert('请先保存学生信息'); return; }
     hwCurrentQuestion = (chapter.title || '') + ' · ' + (item.title || '和声分析');
     hwCurrentExerciseIndex = -1;
+    const draftId = 'analysis_' + (chapter && chapter.id != null ? chapter.id : '') + '_' + hwSimpleHash((chapter && chapter.title || '') + '|' + (item && item.title || ''));
+    hwSetDraftContext(draftId);
     hwResetState();
     (parsed.measures || []).forEach(m => { if (!Array.isArray(m.texts)) m.texts = []; });
     hwState.measures = parsed.measures;
@@ -5186,8 +5650,14 @@ function hwOpenAnalysisEditor(chapter, item, parsed) {
     document.getElementById('homework-content').style.display = 'block';
     appState.currentMode = 'homework';
     hwRenderQuestion();
+    const snap = hwLoadDraftSnapshot(draftId);
+    const restored = !!(snap && hwApplyDraftSnapshot(snap));
     try {
         hwRender();
+        if (restored) {
+            hwSetStatus('✅ 已恢复上次暂存内容，可继续作答（点「清空」可重新开始）');
+            hwDraftDirty = true;
+        }
     } catch (e) {
         alert('谱例渲染失败：' + (e && e.message ? e.message : e));
     }
@@ -5196,8 +5666,9 @@ function hwSetMode(mode) {
     if (!hwState) return;
     hwState.mode = mode;
     hwState.tieStart = null;
-    document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    hwSyncModeUI();
     hwUpdateStatus();
+    hwMarkDraftDirty();
 }
 // 切换「课后习题编辑器」的标签页（答题页进入时要把「设置」调出来，保证调式调性可见）
 function hwActivateTab(name) {
@@ -5229,13 +5700,12 @@ function hwSetupHomeworkEvents() {
     });
     // 声部（工具栏按钮 + 钢琴上方浮动按钮共用）
     document.querySelectorAll('.voice-btn').forEach(btn => btn.addEventListener('click', () => hwSetVoice(btn.dataset.voice)));
-    document.querySelectorAll('#hw-voice-float .vf-btn').forEach(btn => btn.addEventListener('click', () => hwSetVoice(btn.dataset.voice)));
-    // 时值
-    document.querySelectorAll('.dur-btn').forEach(btn => btn.addEventListener('click', () => {
-        hwState.currentDuration = btn.dataset.dur;
-        document.querySelectorAll('.dur-btn').forEach(b => b.classList.toggle('active', b.dataset.dur === hwState.currentDuration));
-        hwUpdateStatus();
-    }));
+    document.querySelectorAll('#hw-voice-float .vf-btn[data-voice]').forEach(btn => btn.addEventListener('click', () => hwSetVoice(btn.dataset.voice)));
+    // 时值（工具栏按钮 + 钢琴上方浮动快捷按钮共用）
+    document.querySelectorAll('.dur-btn').forEach(btn => btn.addEventListener('click', () => hwSetDuration(btn.dataset.dur)));
+    document.querySelectorAll('#hw-voice-float .vf-dur-btn').forEach(btn => btn.addEventListener('click', () => hwSetDuration(btn.dataset.dur)));
+    // 「休」快捷按钮：在当前光标（虚线）位置插入休止符
+    document.querySelectorAll('#hw-voice-float .vf-rest-btn').forEach(btn => btn.addEventListener('click', hwInsertRestAtCaret));
     // 模式（音符/休止/橡皮/连线）
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => hwSetMode(btn.dataset.mode)));
     // 调号
@@ -5246,6 +5716,7 @@ function hwSetupHomeworkEvents() {
             hwState.checkResults = null;
             e.target.classList.add('needs-key');
             hwSyncKeyTip();
+            hwMarkDraftDirty();
             hwRender();
             return;
         }
@@ -5257,6 +5728,7 @@ function hwSetupHomeworkEvents() {
         hwState.chordFunc = HW_KEY_OPTIONS[hwState.keyIndex].major ? 'T' : 't';
         hwState.chordInv = 'none';
         hwBuildFuncButtons(); hwBuildInvButtons();
+        hwMarkDraftDirty();
         hwRender();
     });
     // 拍号
@@ -5267,6 +5739,18 @@ function hwSetupHomeworkEvents() {
         hwRender();
     });
     // 操作条与小节
+    document.getElementById('hw-save-draft-btn')?.addEventListener('click', () => {
+        if (!hwState) return;
+        hwDraftDirty = true;
+        const ok = hwSaveDraftNow(true);
+        if (ok) {
+            const d = new Date();
+            const p = n => String(n).padStart(2, '0');
+            hwSetStatus('✅ 已暂存当前作答（' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '）');
+        } else {
+            hwSetStatus('暂存失败：浏览器存储不可用或空间不足', true);
+        }
+    });
     document.getElementById('hw-add-measure-btn')?.addEventListener('click', hwAddMeasure);
     document.getElementById('hw-del-measure-btn')?.addEventListener('click', hwDeleteMeasure);
     document.getElementById('hw-play-btn')?.addEventListener('click', hwPlayScore);
@@ -5290,6 +5774,7 @@ function hwSetupHomeworkEvents() {
             if (hwState.mode === 'erase') { hwDeleteAt(m, beat); return; }
             if (hwState.mode === 'rest') { hwInsertRestAt(m, beat); return; }
             hwState.caret = { m: m, beat: beat };
+            hwMarkDraftDirty();
             hwRender();
         });
     }

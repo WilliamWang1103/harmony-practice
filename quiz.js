@@ -7,7 +7,9 @@ const Quiz = (function () {
     const BANK_KEY = 'harmony_question_bank';
     const BANK_VER_KEY = 'harmony_question_bank_version';   // 本机题库已同步到的发布版本号
     const BANK_DIRTY_KEY = 'harmony_question_bank_dirty';   // '1' = 本机有尚未导出到 bank-data.js 的修改
+    const BANK_PATCH_KEY = 'harmony_question_bank_patch_v1'; // 轻量增量补丁：只存本地修改，避免整库 4.7MB 撑爆 localStorage
     const RECORD_PREFIX = 'harmony_quiz_records_';
+    const DRAFT_PREFIX = 'harmony_quiz_draft_';
     const TYPES = { choice: '选择题', judge: '判断题', link: '连接题', analysis: '分析题', harmonize: '配和声' };
 
     let bank = [];            // 题库数组
@@ -38,6 +40,35 @@ const Quiz = (function () {
         const parts = [ui.school, ui.majorClass, ui.name].map(s => (s || '').trim());
         return parts.every(p => p) ? (RECORD_PREFIX + parts.join('|')) : '';
     }
+    // ==================== 考试作答暂存（防刷新/关闭浏览器丢失） ====================
+    function quizDraftKey() {
+        const rk = recordKey();
+        return rk ? (DRAFT_PREFIX + rk.slice(RECORD_PREFIX.length)) : (DRAFT_PREFIX + 'anon');
+    }
+    function quizSaveDraft() {
+        if (!session || session.submitted) return;
+        try {
+            localStorage.setItem(quizDraftKey(), JSON.stringify({
+                chapterId: session.chapterId,
+                index: session.index,
+                answers: session.answers || {},
+                savedAt: Date.now()
+            }));
+        } catch (e) { /* 存储不可用时静默降级 */ }
+    }
+    function quizReadDraft() {
+        try {
+            const raw = localStorage.getItem(quizDraftKey());
+            if (!raw) return null;
+            const d = JSON.parse(raw);
+            if (!d || typeof d !== 'object') return null;
+            if (!d.chapterId) return null;
+            return d;
+        } catch (e) { return null; }
+    }
+    function quizClearDraft() {
+        try { localStorage.removeItem(quizDraftKey()); } catch (e) { }
+    }
 
     // ==================== 存储 ====================
     // 题库版本号：导出时写进 bank-data.js（window.__BANK_DATA_VERSION__）。
@@ -46,6 +77,81 @@ const Quiz = (function () {
     function bankStamp() {
         const d = new Date(), p = n => String(n).padStart(2, '0');
         return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes());
+    }
+    // ==================== 题库本地增量补丁（避免整库写入 localStorage 超配额） ====================
+    function readBankPatch() {
+        try {
+            const raw = localStorage.getItem(BANK_PATCH_KEY);
+            if (!raw) return null;
+            const p = JSON.parse(raw);
+            if (!p || typeof p !== 'object') return null;
+            return p;
+        } catch (e) { return null; }
+    }
+    function bankPatchHasChanges(patch) {
+        if (!patch) return false;
+        return (patch.updated && Object.keys(patch.updated).length > 0)
+            || (Array.isArray(patch.added) && patch.added.length > 0)
+            || (Array.isArray(patch.deleted) && patch.deleted.length > 0);
+    }
+    function cloneBankArray(arr) {
+        try { if (typeof structuredClone === 'function') return structuredClone(arr || []); } catch (e) { }
+        return JSON.parse(JSON.stringify(arr || []));
+    }
+    function applyBankPatch(fileBank, patch) {
+        // 深拷贝发布题库，避免后续编辑直接改到 window.__BANK_DATA__ 基线（否则无法正确计算增量补丁）
+        let arr = cloneBankArray(fileBank || []);
+        if (patch && patch.updated && typeof patch.updated === 'object') {
+            Object.keys(patch.updated).forEach(id => {
+                const diff = patch.updated[id];
+                if (!diff || typeof diff !== 'object') return;
+                const idx = arr.findIndex(q => q && q.id === id);
+                if (idx >= 0) arr[idx] = Object.assign({}, arr[idx], diff);
+            });
+        }
+        if (patch && Array.isArray(patch.deleted) && patch.deleted.length) {
+            const del = new Set(patch.deleted);
+            arr = arr.filter(q => q && !del.has(q.id));
+        }
+        if (patch && Array.isArray(patch.added)) {
+            patch.added.forEach(q => {
+                if (!q || !q.id) return;
+                const idx = arr.findIndex(x => x && x.id === q.id);
+                if (idx >= 0) arr[idx] = Object.assign({}, q);
+                else arr.push(Object.assign({}, q));
+            });
+        }
+        return arr;
+    }
+    function buildBankPatch() {
+        const base = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : [];
+        const baseMap = new Map(base.map(q => [q.id, q]));
+        const curIds = new Set(bank.map(q => q && q.id));
+        const updated = {}, added = [], deleted = [];
+        base.forEach(q => { if (q && q.id && !curIds.has(q.id)) deleted.push(q.id); });
+        bank.forEach(q => {
+            if (!q || !q.id) return;
+            const b = baseMap.get(q.id);
+            if (!b) { added.push(q); return; }
+            if (q === b) return;
+            const diff = {};
+            let changed = false;
+            const keys = new Set(Object.keys(b).concat(Object.keys(q)));
+            keys.forEach(k => {
+                const bv = b[k], qv = q[k];
+                if (bv === qv) return;
+                if ((typeof bv === 'object' && bv !== null) || (typeof qv === 'object' && qv !== null)) {
+                    try { if (JSON.stringify(bv) === JSON.stringify(qv)) return; } catch (e) { }
+                }
+                diff[k] = qv;
+                changed = true;
+            });
+            if (changed) updated[q.id] = diff;
+        });
+        return {
+            baseVersion: (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '',
+            updated: updated, added: added, deleted: deleted
+        };
     }
     function loadBank() {
         let localBank = null, localVer = '', dirty = false;
@@ -60,9 +166,17 @@ const Quiz = (function () {
         const fileBank = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : null;
         const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
 
+        // 0) 新的轻量补丁优先：发布题库 + 本地增量修改
+        const patch = readBankPatch();
+        if (bankPatchHasChanges(patch)) {
+            bank = applyBankPatch(fileBank || [], patch);
+            try { if (fileVer) localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { }
+            return;
+        }
+
         // 1) 发布文件比本机记录更新，且本机没有未导出的修改 → 采用发布题库（学生端自动同步）
         if (fileBank && fileVer && !dirty && fileVer > localVer) {
-            bank = fileBank.slice();
+            bank = cloneBankArray(fileBank);
             try {
                 // 关键：丢弃过期的本机副本，否则下一次打开会因"版本号一致"又把旧题库当本机题库用
                 if (localBank) localStorage.removeItem(BANK_KEY);
@@ -74,15 +188,30 @@ const Quiz = (function () {
         if (localBank) { bank = localBank; return; }
         // 3) 兜底：用发布文件（学生端常见路径）
         if (fileBank) {
-            bank = fileBank.slice();
+            bank = cloneBankArray(fileBank);
             if (fileVer) { try { localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { } }
             return;
         }
         bank = [];
     }
     function saveBank() {
-        localStorage.setItem(BANK_KEY, JSON.stringify(bank));
-        try { localStorage.setItem(BANK_DIRTY_KEY, '1'); } catch (e) { }
+        try {
+            const patch = buildBankPatch();
+            if (bankPatchHasChanges(patch)) {
+                localStorage.setItem(BANK_PATCH_KEY, JSON.stringify(patch));
+                localStorage.setItem(BANK_DIRTY_KEY, '1');
+            } else {
+                localStorage.removeItem(BANK_PATCH_KEY);
+                localStorage.removeItem(BANK_DIRTY_KEY);
+            }
+            // 清理旧版整库缓存（约 4.7MB），释放 localStorage 配额
+            localStorage.removeItem(BANK_KEY);
+            return true;
+        } catch (e) {
+            console.error('题库保存失败：', e);
+            alert('题库保存失败：本机存储空间不足。\n\n当前修改仍在页面内存中，请立即点击「📤 导出题库文件」保存到文件，或清理浏览器存储后重试。');
+            return false;
+        }
     }
     // 清除本机题库缓存（学生自助修复"题库不更新"）：只删题库相关键，不动进度与成绩
     function clearLocalBank() {
@@ -91,6 +220,7 @@ const Quiz = (function () {
             localStorage.removeItem(BANK_KEY);
             localStorage.removeItem(BANK_VER_KEY);
             localStorage.removeItem(BANK_DIRTY_KEY);
+            localStorage.removeItem(BANK_PATCH_KEY);
         } catch (e) { }
         location.replace(location.pathname + '?fresh=' + Date.now());
     }
@@ -359,8 +489,9 @@ const Quiz = (function () {
                 questions = fresh;
             }
 
+            const prevBank = bank;
             bank = bank.concat(questions);
-            saveBank();
+            if (!saveBank()) { bank = prevBank; setHint('❌ 保存到本机失败：本机存储空间不足，请先导出题库文件或清理浏览器存储'); return; }
             renderQuestionList();
             updateBankScoreBar();
             const stat = {};
@@ -376,6 +507,20 @@ const Quiz = (function () {
     function setHint(html) {
         const el = $('bank-import-hint');
         if (el) el.innerHTML = html;
+    }
+    let quizToastTimer = null;
+    function quizToast(msg) {
+        let el = document.getElementById('quiz-save-toast');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'quiz-save-toast';
+            el.className = 'quiz-save-toast';
+            document.body.appendChild(el);
+        }
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(quizToastTimer);
+        quizToastTimer = setTimeout(() => el.classList.remove('show'), 1800);
     }
 
     // ==================== 管理页渲染 ====================
@@ -449,11 +594,16 @@ const Quiz = (function () {
         if (total <= 0) { alert('本章题目分值总和为 0，请先为题目设置分值'); return; }
         const factor = 100 / total;
         let assigned = 0;
+        const prevScores = qs.map(q => q.score);
         qs.forEach((q, i) => {
             if (i === qs.length - 1) q.score = Math.round((100 - assigned) * 10) / 10;
             else { q.score = Math.round(Number(q.score) * factor * 10) / 10; assigned += q.score; }
         });
-        saveBank();
+        if (!saveBank()) {
+            qs.forEach((q, i) => { q.score = prevScores[i]; });
+            setHint('❌ 保存到本机失败：本机存储空间不足，请先导出题库文件或清理浏览器存储');
+            return;
+        }
         renderQuestionList();
         setHint('✅ 已按比例调整，本章总分 = 100 分');
     }
@@ -473,6 +623,7 @@ const Quiz = (function () {
         const xml = await readMusicXmlFile(file);
         const parsed = quizParseXml(xml);
         if (!parsed.measures.length) throw new Error('没有解析到小节，请确认是 MusicXML 文件');
+        const backup = JSON.parse(JSON.stringify(q));
         q.musicxml = xml;
         q.musicxmlName = file.name;
         q.autoKey = parsed.keyIndex;
@@ -489,7 +640,12 @@ const Quiz = (function () {
                 keyNote = '<br>💡 参考答案调性已由 ' + escapeHtml(quizKeyLabel(oldKey)) + ' 更新为 ' + escapeHtml(quizKeyLabel(parsed.keyIndex)) + '（以谱例为准）。';
             }
         }
-        saveBank();
+        if (!saveBank()) {
+            Object.keys(q).forEach(k => { delete q[k]; });
+            Object.assign(q, backup);
+            setHint('❌ 保存到本机失败：本机存储空间不足，请先导出题库文件或清理浏览器存储');
+            return;
+        }
         renderQuestionList();
         setHint('✅ 已绑定谱例：' + escapeHtml((q.text || '').slice(0, 14)) + '… ｜ '
             + escapeHtml(quizKeyLabel(parsed.keyIndex)) + ' · ' + escapeHtml(parsed.timeSig) + ' · ' + parsed.measures.length + ' 小节'
@@ -612,7 +768,7 @@ const Quiz = (function () {
             }
             applied++;
         });
-        saveBank();
+        if (!saveBank()) { setHint('❌ 批量贴谱例保存到本机失败：本机存储空间不足，请先导出题库文件或清理浏览器存储'); return; }
         renderQuestionList();
         closeBatchScoreModal();
         setHint('✅ 批量贴谱例完成：' + applied + ' 道题已绑定 MusicXML（自动识别调、补齐答案）。别忘了「📤 导出题库文件」提交后学生端才生效。');
@@ -772,9 +928,19 @@ const Quiz = (function () {
 
     function saveEdit() {
         const type = $('quiz-edit-type').value;
-        const score = parseFloat($('quiz-edit-score').value) || 0;
+        const score = parseFloat($('quiz-edit-score').value);
+        if (!isFinite(score) || score <= 0) { alert('分值必须大于 0（每题总分即该题得分上限）'); return; }
         const text = $('quiz-edit-text').value.trim();
         if (!text) { alert('请填写题干'); return; }
+        // 题库录入校验：本章总分不能超过 100 分
+        const otherTotal = bank
+            .filter(b => Number(b.chapter) === Number(manageChapter) && (!editState.id || b.id !== editState.id))
+            .reduce((s, b) => s + (Number(b.score) || 0), 0);
+        const newTotal = Math.round((otherTotal + score) * 10) / 10;
+        if (newTotal > 100.0001) {
+            alert('保存后本章总分将为 ' + newTotal + ' 分，超过 100 分上限。请先下调其他题目分值，或使用「自动按 100 分调整」。');
+            return;
+        }
 
         const obj = {
             chapter: Number(manageChapter),
@@ -804,15 +970,25 @@ const Quiz = (function () {
             obj.answerKey = (typeof hk === 'number' && hk >= 0) ? hk : null;
         }
 
+        const prevBank = bank;
         if (editState.id) {
             const idx = bank.findIndex(b => b.id === editState.id);
-            if (idx >= 0) bank[idx] = Object.assign({}, bank[idx], obj);
+            if (idx < 0) { alert('未找到要编辑的题目'); return; }
+            const nextBank = bank.slice();
+            nextBank[idx] = Object.assign({}, nextBank[idx], obj);
+            bank = nextBank;
         } else {
-            bank.push(Object.assign({ id: genId() }, obj));
+            bank = bank.concat([Object.assign({ id: genId() }, obj)]);
         }
-        saveBank();
+        // 保存失败则回滚内存修改，保持弹窗不关闭（saveBank 内部已提示失败原因）
+        if (!saveBank()) {
+            bank = prevBank;
+            return;
+        }
         renderQuestionList();
         closeEditModal();
+        setHint('✅ 已保存');
+        quizToast('✅ 已保存');
     }
 
     // ==================== 答题流程 ====================
@@ -830,8 +1006,17 @@ const Quiz = (function () {
             questions: ordered,
             index: 0,
             answers: {},       // 题 id -> 作答值（字母/bool/数字得分/文本）
-            submitted: false
+            submitted: false,
+            restored: false
         };
+        // 有未提交的暂存卷：自动恢复已填答案与题号
+        const draft = quizReadDraft();
+        if (draft && Number(draft.chapterId) === Number(chapterId) && draft.answers && typeof draft.answers === 'object') {
+            session.answers = draft.answers;
+            const savedIdx = parseInt(draft.index, 10);
+            if (isFinite(savedIdx) && savedIdx >= 0 && savedIdx < ordered.length) session.index = savedIdx;
+            session.restored = true;
+        }
         $('quiz-chapter-select-wrap').style.display = 'none';
         $('quiz-question-wrap').style.display = '';
         $('quiz-title').textContent = '📝 ' + chapterTitle(chapterId);
@@ -841,7 +1026,7 @@ const Quiz = (function () {
     function quizRenderQuestion() {
         if (!session) return;
         const q = session.questions[session.index];
-        $('quiz-meta').textContent = '第 ' + (session.index + 1) + ' / ' + session.questions.length + ' 题 · ' + TYPES[q.type] + ' · ' + q.score + ' 分';
+        $('quiz-meta').textContent = '第 ' + (session.index + 1) + ' / ' + session.questions.length + ' 题 · ' + TYPES[q.type] + ' · ' + q.score + ' 分' + (session.restored ? ' · 已恢复上次作答' : '');
         $('quiz-progress').textContent = (session.index + 1) + '/' + session.questions.length;
 
         const cur = session.answers[q.id];
@@ -899,6 +1084,7 @@ const Quiz = (function () {
                     if (m) a.measures[i] = m.value;
                 }
                 session.answers[q.id] = a;
+                quizSaveDraft();
             };
             if (keyInp) keyInp.oninput = setAns;
             for (let i = 0; i < 4; i++) {
@@ -919,6 +1105,7 @@ const Quiz = (function () {
         if (btn.dataset.act === 'open-subj') { quizOpenSubjective(); return; }
         if (q.type === 'choice') session.answers[q.id] = btn.dataset.label;
         else if (q.type === 'judge') session.answers[q.id] = (btn.dataset.judge === 'true');
+        quizSaveDraft();
         quizRenderQuestion();
     }
 
@@ -938,17 +1125,39 @@ const Quiz = (function () {
 
         hwResetState();
 
-        // 连接题：固定和弦数量，评分/检查摘要不因多余标记而超限
+        // 主观题作答草稿：换题/关闭浏览器后可恢复当前谱面（按章节+题目 id 隔离）
+        const draftCtxId = 'quiz_' + session.chapterId + '_' + q.id;
+        if (typeof hwSetDraftContext === 'function') hwSetDraftContext(draftCtxId);
+
+        // 连接题 / 配和声题：题目总分即上限
+        // 配和声题：除去调式调性 2 分，其余分数按「当前题和弦数量」均分，每和弦再由 A/T/B 音与标记 4 项平分
+        const hasKeyCheck = quizExpectedKeyIndex(q) >= 0;
         if (q.type === 'link') {
-            window.__hwQuizCheck = { maxChords: Math.max(1, Math.round(((q.score || 0) - 2) / 4)) };
+            window.__hwQuizCheck = { type: 'link', maxChords: Math.max(1, Math.round(((q.score || 0) - 2) / 4)) };
+        } else if (q.type === 'harmonize') {
+            window.__hwQuizCheck = {
+                type: 'harmonize',
+                fullScore: Number(q.score) || 0,
+                keyPoints: hasKeyCheck ? 2 : 0,
+                expectedKey: quizExpectedKeyIndex(q)
+            };
         } else {
             window.__hwQuizCheck = null;
         }
 
         // 再次进入作答时，恢复上一次保存的音符/和弦标记/调性（交卷前不清空作答结果）
         const saved = session.answers[q.id];
-        const restoredFromSaved = !!(saved && typeof saved === 'object' && Array.isArray(saved.measures));
-        if (restoredFromSaved) {
+        let restoredFromSaved = !!(saved && typeof saved === 'object' && Array.isArray(saved.measures));
+        // 自动暂存的谱面草稿（若比会话里回传的版本更新，以草稿为准：避免返回答题卡后又改了几笔直接关浏览器丢改动）
+        const draftSnap = (typeof hwLoadDraftSnapshot === 'function') ? hwLoadDraftSnapshot(draftCtxId) : null;
+        const draftTime = (draftSnap && draftSnap.savedAt) ? Number(draftSnap.savedAt) : 0;
+        const savedTime = (restoredFromSaved && saved.savedAt) ? Number(saved.savedAt) : 0;
+        let restoredFromDraft = false;
+        if (draftSnap && (!restoredFromSaved || draftTime > savedTime) && typeof hwApplyDraftSnapshot === 'function') {
+            hwApplyDraftSnapshot(draftSnap);
+            restoredFromDraft = true;
+            restoredFromSaved = false;
+        } else if (restoredFromSaved) {
             hwState.measures = JSON.parse(JSON.stringify(saved.measures));
             if (typeof saved.keyIndex === 'number') hwState.keyIndex = saved.keyIndex;
             if (saved.timeSig) {
@@ -959,13 +1168,15 @@ const Quiz = (function () {
             if (Array.isArray(saved.ties)) hwState.ties = JSON.parse(JSON.stringify(saved.ties));
             if (saved.lockVoice || saved.lockMelody) hwState.lockVoice = saved.lockVoice || 'S';  // 恢复「旋律已锁定」状态
             hwState.checkResults = null; // 旧的 ✓/✗ 不再保留，进入后可重新检查
+            hwState.keySet = (saved.keySet !== false);
         }
+        const restoredAny = restoredFromSaved || restoredFromDraft;
 
         // 答题模式下「调式调性」必须由学生自己在下拉里选：
         // 未选前不显示调性标记、也不给调性分（已作答过的题按当时的选择恢复）
-        hwState.keySet = restoredFromSaved ? (saved.keySet !== false) : false;
+        hwState.keySet = restoredAny ? (hwState.keySet !== false) : false;
         // 本题是否含调性判分（没录答案调、题干也推导不出时不计此分，就不提示）
-        hwState.keyScored = (quizExpectedKeyIndex(q) >= 0);
+        hwState.keyScored = hasKeyCheck;
 
         // 进入答题就切到「设置」标签，保证学生看得见调式调性下拉
         if (typeof hwActivateTab === 'function') hwActivateTab('setup');
@@ -991,7 +1202,7 @@ const Quiz = (function () {
         // 带 MusicXML 的主观题：谱例自动铺进编辑器（已有保存的作答时不再覆盖，避免清掉学生已写内容）
         //  - 分析题：音符全部给好，学生只标调性 / 和弦标记
         //  - 配和声题：旋律声部自动填好并锁定，学生只写其余声部
-        if ((q.type === 'analysis' || q.type === 'harmonize') && q.musicxml && !restoredFromSaved) {
+        if ((q.type === 'analysis' || q.type === 'harmonize') && q.musicxml && !restoredAny) {
             quizLoadXml(q)
                 .then(xml => {
                     const parsed = quizParseXml(xml);
@@ -1007,6 +1218,7 @@ const Quiz = (function () {
                     hwBuildKeySelect(); hwBuildFuncButtons(); hwBuildInvButtons();
                     if (typeof hwSyncVoiceLockUI === 'function') hwSyncVoiceLockUI();
                     hwRender();
+                    quizShowHarmonizeHint(q);
                 })
                 .catch(err => {
                     hwResetState(); hwBuildKeySelect(); hwBuildFuncButtons(); hwBuildInvButtons();
@@ -1014,8 +1226,17 @@ const Quiz = (function () {
                     alert('谱例加载失败：' + (err && err.message ? err.message : err));
                 });
         } else {
-            setTimeout(() => hwRender(), 50);
+            if (restoredFromDraft && typeof hwMarkDraftDirty === 'function') hwMarkDraftDirty();
+            setTimeout(() => { hwRender(); quizShowHarmonizeHint(q); }, 50);
         }
+    }
+
+    // 配和声题进入编辑器时提示必答音位数量（每音必配和弦，长音可拆分多个和弦）
+    function quizShowHarmonizeHint(q) {
+        if (!q || q.type !== 'harmonize' || !hwState || !hwState.lockVoice) return;
+        if (typeof hwHarmonizeRequiredSlots !== 'function' || typeof hwSetStatus !== 'function') return;
+        const n = hwHarmonizeRequiredSlots().length;
+        if (n > 0) hwSetStatus('本题共 ' + n + ' 个旋律音需要配和弦：每个音都必须放置和弦标记（同和弦转换也需标记）；长时值音可拆分写多个和弦');
     }
 
     function quizFinishSubjective() {
@@ -1025,8 +1246,11 @@ const Quiz = (function () {
         // 尚未检查（或检查结果已被编辑清空）时，先运行一次和声规则检查
         if (!hwState.checkResults) { try { hwRunCheck(); } catch (e) { /* 检查异常不影响返回 */ } }
         const results = (hwState.checkResults || []).filter(Boolean).map(r => ({
-            m: r.m, beat: r.beat, ok: !!r.ok, errors: (r.errors || []).slice(), score: Number(r.score) || 0
+            m: r.m, beat: r.beat, ok: !!r.ok, errors: (r.errors || []).slice(), score: Number(r.score) || 0,
+            parts: r.parts ? { A: r.parts.A ? 1 : 0, T: r.parts.T ? 1 : 0, B: r.parts.B ? 1 : 0, label: r.parts.label ? 1 : 0 } : null,
+            required: r.required !== false, optional: !!r.optional, missingLabel: !!r.missingLabel
         }));
+        const hMeta = hwState.harmonizeCheckMeta || null;
         const ans = {
             keyIndex: hwState.keyIndex,
             keySet: hwState.keySet !== false,
@@ -1034,12 +1258,16 @@ const Quiz = (function () {
             measures: JSON.parse(JSON.stringify(hwState.measures || [])),
             ties: JSON.parse(JSON.stringify(hwState.ties || [])),
             checkResults: results,
+            requiredChordCount: hMeta ? hMeta.requiredCount : null,
+            optionalChordCount: hMeta ? hMeta.optionalCount : null,
             answered: quizHasMeasuresContent(hwState.measures, hwState.lockVoice),
             lockVoice: hwState.lockVoice || null,
-            lockMelody: !!hwState.lockVoice
+            lockMelody: !!hwState.lockVoice,
+            savedAt: Date.now()
         };
         ans.score = quizScoreSubjective(q, ans);
         session.answers[q.id] = ans;
+        quizSaveDraft();
 
         window.__hwQuizCheck = null;
         if (typeof appState !== 'undefined') appState.currentChapter = quizPrevChapter;
@@ -1128,6 +1356,16 @@ const Quiz = (function () {
         return quizDeriveKeyIndex(q.text);
     }
 
+    // 和弦 4 项（A/T/B 声部音 + 和弦标记）得分比例（0~1）；兼容旧数据只有 score 的情况
+    function quizResultPartsRatio(r) {
+        if (r && r.parts) {
+            const p = r.parts;
+            const sum = (Number(p.A) || 0) + (Number(p.T) || 0) + (Number(p.B) || 0) + (Number(p.label) || 0);
+            return Math.max(0, Math.min(1, sum / 4));
+        }
+        return Math.max(0, Math.min(1, (Number(r && r.score) || 0) / 5));
+    }
+
     // 主观题（连接/配和声）评分
     function quizScoreSubjective(q, ans) {
         const full = Number(q && q.score) || 0;
@@ -1137,49 +1375,52 @@ const Quiz = (function () {
         const keyIndex = (data.keySet === false) ? -1 : ((typeof data.keyIndex === 'number') ? data.keyIndex : -1);
         const results = (Array.isArray(data.checkResults) ? data.checkResults : []).filter(Boolean);
         if (!results.length) return 0;
-
-        if (q.type === 'link') {
-            // 连接题：调选择 2 分 + 其他声部音（A/T/B）每音 1 分 + 和弦标记每标记 1 分
-            // 和弦数量固定：10 分 = 调 2 + 每和弦(音 3 + 标记 1) × 2，故 N = (总分-2)/4；多余标记不参与计分
-            const chordN = Math.max(1, Math.round((full - 2) / 4));
-            const chords = results.slice().sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0))).slice(0, chordN);
-            // 与配和声题一致：优先使用老师录入/ MusicXML 解析出的调，再退回题干推导
-            const expectedKey = quizExpectedKeyIndex(q);
-            // 每个和弦的分值按题目总分动态均摊，避免非 10 分题最后 1 分永远拿不到
-            const perChord = (full - 2) / chordN;
-            const labelPoints = Math.min(1, perChord);
-            const notePoints = Math.max(0, perChord - labelPoints);
-            let score = (expectedKey >= 0) ? (keyIndex === expectedKey ? 2 : 0) : 2;
-            chords.forEach(r => {
-                const errors = r.errors || [];
-                if (errors.indexOf('该拍位四声部不完整') >= 0 || errors.indexOf('无法识别为和弦') >= 0) return;
-                const labelOk = errors.indexOf('标记与和弦不符') < 0;
-                if (labelOk) score += labelPoints;                    // 和弦标记分
-                const noteRaw = Math.max(0, (Number(r.score) || 0) - (labelOk ? 1 : 0));
-                score += notePoints * Math.min(1, noteRaw / 3);        // 其他声部音（A/T/B）
-            });
-            return Math.min(full, Math.round(score * 10) / 10);
-        }
-
-        // 配和声：调 2 分，其余按和弦数量均分
-        // 优先使用老师录入的「参考答案调性」，没有则用 MusicXML 解析出的调，再退回题干推导
         const expectedKey = quizExpectedKeyIndex(q);
         const hasKeyCheck = expectedKey >= 0;
         const keyPoints = hasKeyCheck ? 2 : 0;
-        const restTotal = full - keyPoints;
-        const perChord = restTotal / results.length;
+        const restTotal = Math.max(0, full - keyPoints);
+
+        if (q.type === 'link') {
+            // 连接题：调选择 2 分 + 每和弦（A/T/B 声部音 + 和弦标记 4 项平分）(总分-2)/N
+            const chordN = Math.max(1, Math.round(restTotal / 4));
+            const chords = results.slice()
+                .sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0)))
+                .slice(0, chordN);
+            const perChord = chordN ? restTotal / chordN : 0;
+            let score = (hasKeyCheck && keyIndex === expectedKey) ? keyPoints : (hasKeyCheck ? 0 : 2);
+            chords.forEach(r => {
+                if (r.parts) { score += perChord * quizResultPartsRatio(r); return; }
+                // 旧版保存记录（无 parts）：保持原算法
+                const errors = r.errors || [];
+                if (errors.indexOf('该拍位四声部不完整') >= 0 || errors.indexOf('无法识别为和弦') >= 0) return;
+                const labelPoints = Math.min(1, perChord);
+                const notePoints = Math.max(0, perChord - labelPoints);
+                const labelOk = errors.indexOf('标记与和弦不符') < 0;
+                if (labelOk) score += labelPoints;
+                const noteRaw = Math.max(0, (Number(r.score) || 0) - (labelOk ? 1 : 0));
+                score += notePoints * Math.min(1, noteRaw / 3);
+            });
+            return Math.max(0, Math.min(full, Math.round(score * 10) / 10));
+        }
+
+        // 配和声：调式调性 2 分；其余分数 ÷ 当前题和弦数量 = 每个和弦得分；
+        // 每个和弦由第 2/3/4 声部音（A/T/B）及和弦标记 4 项平分（各占 1/4）
+        // 总分始终不超过题目总分 q.score
+        const counted = results.slice()
+            .sort((a, b) => (a.m - b.m) || ((a.beat || 0) - (b.beat || 0)));
+        // 分母 = 必答和弦位 + 扩展和弦位（检查结果已为每个必答位补齐条目，缺标记条目为 0 分）
+        const expectedCount = (Number(data.requiredChordCount) || 0) + (Number(data.optionalChordCount) || 0);
+        const chordCount = Math.max(1, counted.length, expectedCount);
+        const perChord = restTotal / chordCount;
         let score = (hasKeyCheck && keyIndex === expectedKey) ? keyPoints : 0;
-        results.forEach(r => {
-            let ratio = 0;
-            if (r.ok) ratio = 1;
-            else if (typeof r.score === 'number') ratio = Math.max(0, Math.min(1, r.score / 5));
-            score += perChord * ratio;
+        counted.forEach(r => {
+            score += perChord * quizResultPartsRatio(r);
         });
-        return Math.min(full, Math.round(score * 10) / 10);
+        return Math.max(0, Math.min(full, Math.round(score * 10) / 10));
     }
 
-    function quizPrev() { if (session && session.index > 0) { session.index--; quizRenderQuestion(); } }
-    function quizNext() { if (session && session.index < session.questions.length - 1) { session.index++; quizRenderQuestion(); } }
+    function quizPrev() { if (session && session.index > 0) { session.index--; quizSaveDraft(); quizRenderQuestion(); } }
+    function quizNext() { if (session && session.index < session.questions.length - 1) { session.index++; quizSaveDraft(); quizRenderQuestion(); } }
 
     // ==================== 答题卡（交卷前核对/修改） ====================
     function quizOpenSheet() {
@@ -1218,6 +1459,7 @@ const Quiz = (function () {
     function quizSheetJump(index) {
         if (!session) return;
         session.index = Number(index);
+        quizSaveDraft();
         $('quiz-sheet-modal').style.display = 'none';
         quizRenderQuestion();
     }
@@ -1230,6 +1472,8 @@ const Quiz = (function () {
             if (!confirm('还有 ' + unanswered + ' 题未作答，确定交卷吗？')) return;
         }
         session.submitted = true;
+        quizClearDraft();
+        if (typeof hwClearDraftsByPrefix === 'function') hwClearDraftsByPrefix('quiz_' + session.chapterId + '_');
         quizShowResult();
     }
 
@@ -1247,17 +1491,18 @@ const Quiz = (function () {
             if (!typeScores[q.type]) typeScores[q.type] = { total: 0, got: 0, correct: 0, cnt: 0 };
             const ts = typeScores[q.type];
             ts.cnt += 1;
-            let questionTotal = q.score;
+            // 每题总分即该题上限：分母始终为题目分值，得分不得超过该分值
+            const questionTotal = Number(q.score) || 0;
 
             let got = 0, isCorrect = false;
             if (q.type === 'choice' || q.type === 'judge') {
                 const a = quizNormAnswer(ans);
                 const c = quizNormAnswer(q.answer);
                 isCorrect = a !== '' && a === c;
-                got = isCorrect ? q.score : 0;
+                got = isCorrect ? questionTotal : 0;
             } else if (q.type === 'link' || q.type === 'harmonize') {
                 got = quizScoreSubjective(q, ans);
-                isCorrect = got >= q.score * 0.6; // 主观题 ≥60% 记为达标
+                isCorrect = questionTotal > 0 && got >= questionTotal * 0.6; // 主观题 ≥60% 记为达标
             } else if (q.type === 'analysis') {
                 const stu = (ans && typeof ans === 'object') ? ans : { key: '', measures: ['', '', '', ''] };
                 const std = (q.answer && typeof q.answer === 'object') ? q.answer : { key: '', measures: ['', '', '', ''] };
@@ -1266,23 +1511,19 @@ const Quiz = (function () {
                     ? std.key
                     : ((typeof q.autoKey === 'number' && q.autoKey >= 0) ? quizKeyLabel(q.autoKey) : '');
 
-                // 分析题：每空 3 分（调性 1 空 + 小节1~4 各 1 空，共 5 空），小节内按和弦数均摊
-                const boxScore = q.score / 5;
-                let full = 0;
-                got = 0; // 复用外层 got，避免被遮蔽导致最终计分丢失
+                // 分析题：每题固定 5 空（调性 1 空 + 小节1~4 各 1 空），每空 q.score / 5 分
+                // 无论老师是否把 4 个小节答案都填满，题目满分都必须是 q.score（如 15 分 × 2 题 = 30 分）
+                const boxScore = questionTotal / 5;
+                got = 0;
 
                 // 调性框
-                if (stdKey) {
-                    full += boxScore;
-                    if (quizAnalysisMatch(stu.key, stdKey)) got += boxScore;
-                }
+                if (stdKey && quizAnalysisMatch(stu.key, stdKey)) got += boxScore;
 
                 // 每小节框：小节内按和弦数均摊该小节总分
                 (std.measures || []).forEach((s, i) => {
                     if (!s || !s.trim()) return;
                     const stdChords = s.split(/[，,、;；]/).map(x => x.trim()).filter(Boolean);
                     if (!stdChords.length) return;
-                    full += boxScore;
                     const stuChords = ((stu.measures && stu.measures[i]) || '').split(/[，,、;；]/).map(x => x.trim()).filter(Boolean);
                     const perChord = boxScore / stdChords.length;
                     stdChords.forEach((sc, ci) => {
@@ -1291,10 +1532,10 @@ const Quiz = (function () {
                 });
 
                 got = Math.round(got * 10) / 10;
-                isCorrect = full > 0 && got >= full * 0.999;
-                // 分析题实际可评的“满分量”以题目里真正有标准答案的空为准
-                if (full > 0) questionTotal = full;
+                isCorrect = questionTotal > 0 && got >= questionTotal - 0.01;
             }
+            // 所有题型统一封顶，确保单题得分不超过题目总分
+            got = Math.max(0, Math.min(questionTotal, Math.round(got * 10) / 10));
             ts.total += questionTotal;
             ts.got += got;
             if (isCorrect) { ts.correct += 1; correct++; }
@@ -1454,6 +1695,13 @@ const Quiz = (function () {
             composeBtn.style.display = (majorClass === '任课教师') ? '' : 'none';
         }
         pageManager.switchToPage('quiz-page');
+        // 有未提交的暂存卷：提示继续作答（刷新/关闭浏览器后可恢复）
+        const draft = quizReadDraft();
+        if (draft && chaptersWithQs.some(c => Number(c.id) === Number(draft.chapterId))) {
+            if (confirm('检测到上次「' + chapterTitle(draft.chapterId) + '」还有未提交的作答，是否继续作答？')) {
+                quizStart(draft.chapterId);
+            }
+        }
     }
 
     // 根据「专业班级」栏是否为「任课教师」控制教师入口可见性
@@ -1977,7 +2225,14 @@ const Quiz = (function () {
             } else if (btn.dataset.act === 'score') {
                 pickScoreForQuestion(id);
             } else if (btn.dataset.act === 'del') {
-                if (confirm('确定删除这道题？')) { bank = bank.filter(b => b.id !== id); saveBank(); renderQuestionList(); }
+                if (confirm('确定删除这道题？')) {
+                    const prevBank = bank;
+                    bank = bank.filter(b => b.id !== id);
+                    if (!saveBank()) { bank = prevBank; return; }
+                    renderQuestionList();
+                    setHint('✅ 已删除');
+                    quizToast('✅ 已删除');
+                }
             }
         });
         // 列表里「🎼 贴谱例 / 换谱例」：选完文件后绑定到该题
@@ -2049,7 +2304,11 @@ const Quiz = (function () {
 
         // 答题页
         $('quiz-back')?.addEventListener('click', () => {
-            if (session && !session.submitted && !confirm('退出将丢失本次作答，确定退出？')) return;
+            if (session && !session.submitted) {
+                quizSaveDraft();
+                if (!confirm('本次作答已自动暂存，下次进入本科目可继续作答。确定退出？')) return;
+                session = null;
+            }
             pageManager.switchToPage('home-page');
         });
         $('quiz-prev-btn')?.addEventListener('click', quizPrev);
@@ -2104,6 +2363,21 @@ const Quiz = (function () {
         bindEvents();
         startClock();
         refreshEntryVisibility();
+        // 考试进行中：关闭/刷新浏览器前提示并强制暂存，避免作答丢失
+        window.addEventListener('beforeunload', (e) => {
+            if (session && !session.submitted) {
+                quizSaveDraft();
+                e.preventDefault();
+                e.returnValue = '';
+                return '';
+            }
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && session && !session.submitted) quizSaveDraft();
+        });
+        window.addEventListener('pagehide', () => {
+            if (session && !session.submitted) quizSaveDraft();
+        });
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
