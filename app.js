@@ -1119,6 +1119,96 @@ function initializeChapterProgress() {
 }
 
 let audioCtx = null;
+// ==================== 音量调节（全局输出增益，可放大到 250%，默认 100%） ====================
+const AUDIO_VOLUME_KEY = 'harmony_audio_volume';
+const AUDIO_VOLUME_MAX = 2.5;
+let audioVolume = 1.0;
+let audioMasterGain = null;
+let audioLimiter = null;
+function loadAudioVolumeSetting() {
+    try {
+        const raw = parseFloat(localStorage.getItem(AUDIO_VOLUME_KEY));
+        if (isFinite(raw)) audioVolume = Math.max(0, Math.min(AUDIO_VOLUME_MAX, raw));
+    } catch (e) { }
+    return audioVolume;
+}
+function ensureAudioMaster() {
+    if (!audioCtx) return null;
+    if (!audioMasterGain) {
+        audioMasterGain = audioCtx.createGain();
+        audioMasterGain.gain.value = audioVolume;
+        // 高音量时加一个轻量限幅器，避免和弦叠加时严重削波失真
+        if (typeof audioCtx.createDynamicsCompressor === 'function') {
+            try {
+                audioLimiter = audioCtx.createDynamicsCompressor();
+                audioLimiter.threshold.value = -2;
+                audioLimiter.knee.value = 0;
+                audioLimiter.ratio.value = 12;
+                audioLimiter.attack.value = 0.003;
+                audioLimiter.release.value = 0.12;
+                audioMasterGain.connect(audioLimiter);
+                audioLimiter.connect(audioCtx.destination);
+            } catch (e) {
+                audioLimiter = null;
+                audioMasterGain.connect(audioCtx.destination);
+            }
+        } else {
+            audioMasterGain.connect(audioCtx.destination);
+        }
+    }
+    return audioMasterGain;
+}
+function audioOutputNode() {
+    return ensureAudioMaster() || (audioCtx ? audioCtx.destination : null);
+}
+function updateVolumeUI() {
+    const pct = Math.round(audioVolume * 100);
+    const range = document.getElementById('volumeRange');
+    const label = document.getElementById('volumeValue');
+    const btn = document.getElementById('volumeToggleBtn');
+    if (range) range.value = String(pct);
+    if (label) label.textContent = pct + '%';
+    if (btn) {
+        btn.textContent = pct <= 0 ? '🔇' : '🔊';
+        btn.title = '音量 ' + pct + '%（点击调节）';
+    }
+}
+function applyAudioVolume(v) {
+    audioVolume = Math.max(0, Math.min(AUDIO_VOLUME_MAX, Number(v) || 0));
+    try { localStorage.setItem(AUDIO_VOLUME_KEY, String(Math.round(audioVolume * 100) / 100)); } catch (e) { }
+    if (audioMasterGain) {
+        try {
+            if (audioCtx) audioMasterGain.gain.cancelScheduledValues(audioCtx.currentTime);
+            audioMasterGain.gain.value = audioVolume;
+        } catch (e) { audioMasterGain.gain.value = audioVolume; }
+    }
+    updateVolumeUI();
+}
+function initVolumeControl() {
+    loadAudioVolumeSetting();
+    const btn = document.getElementById('volumeToggleBtn');
+    const panel = document.getElementById('volumePanel');
+    const range = document.getElementById('volumeRange');
+    if (btn && panel) {
+        btn.addEventListener('click', e => {
+            e.stopPropagation();
+            panel.classList.toggle('show');
+        });
+    }
+    if (range) {
+        range.addEventListener('input', () => applyAudioVolume(Number(range.value) / 100));
+        range.addEventListener('change', () => applyAudioVolume(Number(range.value) / 100));
+    }
+    document.querySelectorAll('#volumePanel [data-vol]').forEach(b => {
+        b.addEventListener('click', () => applyAudioVolume(Number(b.dataset.vol) / 100));
+    });
+    document.addEventListener('click', e => {
+        if (!panel || !panel.classList.contains('show')) return;
+        if (panel.contains(e.target) || (btn && (e.target === btn || btn.contains(e.target)))) return;
+        panel.classList.remove('show');
+    });
+    updateVolumeUI();
+}
 
 // 辅助函数
 function getCoursesInOrder() {
@@ -3400,7 +3490,7 @@ function playSampleNote(note, dur, volume) {
     gain.gain.setValueAtTime(peak, Math.max(now + 0.005, end - 0.12));
     gain.gain.exponentialRampToValueAtTime(0.001, end);
     src.connect(gain);
-    gain.connect(audioCtx.destination);
+    gain.connect(audioOutputNode());
     src.start(now);
     try { src.stop(end + 0.05); } catch (e) { }
     src.onended = () => {
@@ -3412,6 +3502,7 @@ function playSampleNote(note, dur, volume) {
 
 function initAudio() {
     if (audioCtx) {
+        ensureAudioMaster();
         if (audioCtx.state === 'suspended') audioCtx.resume();
         loadPianoSamples();
         return;
@@ -3420,6 +3511,7 @@ function initAudio() {
     if (!AC) { console.warn('当前环境不支持 Web Audio'); return; }
     audioCtx = new AC();
     appState.audioInitialized = true;
+    ensureAudioMaster();
     loadPianoSamples();
 }
 
@@ -3445,7 +3537,7 @@ function playPianoNote(note, dur, volume) {
     const now = audioCtx.currentTime;
     const master = audioCtx.createGain();
     master.gain.value = volume;
-    master.connect(audioCtx.destination);
+    master.connect(audioOutputNode());
 
     function addOsc(type, f, peak, peakAt, decayDur) {
         const osc = audioCtx.createOscillator();
@@ -5949,6 +6041,7 @@ function bootApp() {
             addStaffNote(x, y, '♪');
         });
     }
+    initVolumeControl();
     initAudio();
     updateStats();
     renderZhengSanHub();

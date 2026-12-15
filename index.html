@@ -7,7 +7,7 @@
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>基础和声学综合训练系统</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="styles.css?v=2026121423">
+    <link rel="stylesheet" href="styles.css?v=2026121515">
 </head>
 
 <body>
@@ -300,6 +300,21 @@
 
                 <!-- 钢琴底部按钮（默认收起，点击从底部滑出） -->
                 <button class="piano-toggle-btn" id="pianoToggleBtn">钢琴</button>
+                <!-- 音量调节按钮 + 面板 -->
+                <button class="volume-toggle-btn" id="volumeToggleBtn" type="button" title="调节音量">🔊</button>
+                <div class="volume-panel" id="volumePanel">
+                    <div class="volume-panel-head">
+                        <span>🔊 音量</span>
+                        <span id="volumeValue">100%</span>
+                    </div>
+                    <input type="range" id="volumeRange" min="0" max="250" step="5" value="100" aria-label="音量">
+                    <div class="volume-presets">
+                        <button type="button" data-vol="100">100%</button>
+                        <button type="button" data-vol="150">150%</button>
+                        <button type="button" data-vol="200">200%</button>
+                        <button type="button" data-vol="250">250%</button>
+                    </div>
+                </div>
                 <!-- 声部/时值/休止符快捷按钮（贴钢琴上沿，免去每次上翻工具栏） -->
                 <div id="hw-voice-float" class="hw-voice-float">
                     <div class="vf-group">
@@ -699,7 +714,7 @@
     <script src="lib/vexflow-min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script src="chapter-data.js"></script>
-    <script src="app.js?v=2026121423"></script>
+    <script src="app.js?v=2026121515"></script>
     <script src="bank-data.js?v=202612142326"></script>
     <script src="quiz.js?v=2026121510"></script>
 </body>
