@@ -32,6 +32,10 @@ jobs:
         with:
           path: "."
 
+      # 等制品元数据在 GitHub 侧可见后再部署，避免 deploy-pages 报 No artifacts named "github-pages"
+      - name: Wait for artifact metadata
+        run: sleep 15
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
