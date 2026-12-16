@@ -1017,6 +1017,11 @@ body {
 .hw-voice-float .vf-dur-btn.active { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
 .hw-voice-float .vf-rest-btn { background: #fff8e1; border-color: #ffd54f; color: #f57f17; min-width: 26px; text-align: center; }
 .hw-voice-float .vf-rest-btn.active { background: #f57f17; border-color: #f57f17; color: #fff; }
+.hw-voice-float .vf-dot-btn { background: #f3e5f5; border-color: #ce93d8; color: #6a1b9a; min-width: 26px; text-align: center; }
+.hw-voice-float .vf-dot-btn.active { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
+.hw-voice-float .vf-dot-btn.disabled { opacity: 0.45; }
+.hw-voice-float .vf-tie-btn { background: #e8f5e9; border-color: #a5d6a7; color: #2e7d32; min-width: 26px; text-align: center; }
+.hw-voice-float .vf-tie-btn.active { background: #2e7d32; border-color: #2e7d32; color: #fff; }
 
 .hw-voice-float .vf-btn.locked {
     opacity: 0.45;

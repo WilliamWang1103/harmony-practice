@@ -3986,6 +3986,8 @@ function hwRestKeyForVoice(v) {
 }
 const HW_DUR_BEATS = { w: 4, hd: 3, h: 2, qd: 1.5, q: 1, '8d': 0.75, '8': 0.5, '16': 0.25 };
 const HW_DUR_LABEL = { w: '全音符', hd: '附点二分', h: '二分音符', qd: '附点四分', q: '四分音符', '8d': '附点八分', '8': '八分音符', '16': '十六分音符' };
+// 浮动栏「点」附点：基础时值 → 附点时值（全/十六当前网格与引擎不支持附点）
+const HW_DOT_MAP = { h: 'hd', q: 'qd', '8': '8d' };
 const HW_UNIT_DURS = [['w', 16], ['hd', 12], ['h', 8], ['qd', 6], ['q', 4], ['8d', 3], ['8', 2], ['16', 1]];
 const HW_INV_OPTIONS = [
     { id: 'none', label: '原位', figures: [] },
@@ -4019,7 +4021,7 @@ let hwState = null;
 function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
 function hwResetState() {
     hwState = {
-        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, keySet: true, keyScored: false, timeSig: '4/4',
+        currentVoice: 'S', currentDuration: 'q', mode: 'note', keyIndex: 0, keySet: true, keyScored: false, timeSig: '4/4', dotPending: false,
         endBarType: 'boldDoubleRight', measureBarTypes: {}, caret: null, tieStart: null,
         chordFunc: 'T', chordInv: 'none', checkResults: null, selectedBarline: null, selNote: null,
         lockVoice: null,
@@ -4063,6 +4065,8 @@ function hwApplyDraftSnapshot(snap) {
     if (clone.chordInv) hwState.chordInv = clone.chordInv;
     hwState.caret = (clone.caret && typeof clone.caret.m === 'number')
         ? { m: clone.caret.m, beat: Number(clone.caret.beat) || 0 } : null;
+    hwState.dotPending = false;
+    hwState.tieStart = null;
     hwState.checkResults = null;
     hwState.undoStack = [];
     const timeSel = document.getElementById('hw-time-select');
@@ -4096,16 +4100,50 @@ function hwSyncDurationUI() {
     if (!hwState) return;
     document.querySelectorAll('.dur-btn').forEach(b => b.classList.toggle('active', b.dataset.dur === hwState.currentDuration));
     document.querySelectorAll('#hw-voice-float .vf-dur-btn').forEach(b => b.classList.toggle('active', b.dataset.dur === hwState.currentDuration));
+    const dotBtn = document.querySelector('#hw-voice-float .vf-dot-btn');
+    if (dotBtn) {
+        dotBtn.classList.toggle('active', !!hwState.dotPending);
+        dotBtn.classList.toggle('disabled', !HW_DOT_MAP[hwState.currentDuration]);
+    }
 }
 function hwSyncModeUI() {
     if (!hwState) return;
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === hwState.mode));
     const restBtn = document.querySelector('#hw-voice-float .vf-rest-btn');
     if (restBtn) restBtn.classList.toggle('active', hwState.mode === 'rest');
+    const tieBtn = document.querySelector('#hw-voice-float .vf-tie-btn');
+    if (tieBtn) tieBtn.classList.toggle('active', hwState.mode === 'tie');
+}
+// 当前生效时值：时值按钮与「点」同时点亮时按下一次附点计算（不叠加多点）
+function hwEffectiveDuration() {
+    if (!hwState) return 'q';
+    return (hwState.dotPending && HW_DOT_MAP[hwState.currentDuration])
+        ? HW_DOT_MAP[hwState.currentDuration]
+        : hwState.currentDuration;
+}
+// 浮动栏「点」：切换附点待用状态（只生效一次，点琴键/休后自动熄灭）
+function hwToggleDotPending() {
+    if (!hwState) return;
+    if (!HW_DOT_MAP[hwState.currentDuration]) {
+        hwSetStatus('附点仅支持二分、四分、八分音符，请先选择二分 / 四分 / 八分时值', true);
+        return;
+    }
+    hwState.dotPending = !hwState.dotPending;
+    hwSyncDurationUI();
+    hwUpdateStatus();
+}
+// 浮动栏「连」：把顶部工具栏的连线模式搬到钢琴上方（再点一次取消回音符模式）
+function hwToggleTieFloatMode() {
+    if (!hwState) return;
+    const target = hwState.mode === 'tie' ? 'note' : 'tie';
+    hwSetMode(target);
+    if (target === 'tie') hwSetStatus('连线模式：请依次点击五线谱上同声部的两个同音高音符');
 }
 function hwSetDuration(dur) {
     if (!hwState || !HW_DUR_BEATS[dur]) return;
     hwState.currentDuration = dur;
+    // 直接选了带附点时值（hd/qd/8d），或选到不支持附点的时值（w/16）时，取消待用附点
+    if (/d$/.test(dur) || !HW_DOT_MAP[dur]) hwState.dotPending = false;
     hwSyncDurationUI();
     hwUpdateStatus();
     hwMarkDraftDirty();
@@ -4597,7 +4635,10 @@ function hwUpdateStatus() {
     let caret = '未选择';
     if (hwState.caret) caret = '第' + (hwState.caret.m + 1) + '小节 第' + (Math.floor(hwState.caret.beat) + 1) + '拍';
     const tie = hwState.tieStart ? '（连线起点已选）' : '';
-    hwSetStatus('声部：' + HW_VOICE_NAMES[hwState.currentVoice] + (hwState.lockVoice ? '（' + HW_VOICE_NAMES[hwState.lockVoice] + '旋律已锁定）' : '') + ' ｜ 时值：' + HW_DUR_LABEL[hwState.currentDuration] + ' ｜ 模式：' + hwState.mode + ' ｜ 光标：' + caret + tie);
+    const effDur = hwEffectiveDuration();
+    const dotHint = hwState.dotPending ? '（附点已待用，点琴键生效一次）' : '';
+    const modeNames = { note: '音符', rest: '休止', erase: '橡皮', tie: '连线（依次点两个同音高音符）', label: '标记', select: '选择' };
+    hwSetStatus('声部：' + HW_VOICE_NAMES[hwState.currentVoice] + (hwState.lockVoice ? '（' + HW_VOICE_NAMES[hwState.lockVoice] + '旋律已锁定）' : '') + ' ｜ 时值：' + (HW_DUR_LABEL[effDur] || effDur) + dotHint + ' ｜ 模式：' + (modeNames[hwState.mode] || hwState.mode) + ' ｜ 光标：' + caret + tie);
 }
 function hwToggleTie(voice, m1, b1, m2, b2) {
     const idx = hwState.ties.findIndex(t => t.voice === voice && ((t.m1 === m1 && t.b1 === b1 && t.m2 === m2 && t.b2 === b2) || (t.m1 === m2 && t.b1 === b2 && t.m2 === m1 && t.b2 === b1)));
@@ -4657,7 +4698,9 @@ function hwInsertNote(pitch) {
     if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
-    const segs = hwSplitDuration(hwState.caret.m, hwState.caret.beat, hwState.currentDuration);
+    const effDur = hwEffectiveDuration();
+    const usedDot = effDur !== hwState.currentDuration;
+    const segs = hwSplitDuration(hwState.caret.m, hwState.caret.beat, effDur);
     segs.forEach(seg => {
         hwEnsureMeasure(seg.m);
         const db = HW_DUR_BEATS[seg.dur];
@@ -4665,6 +4708,8 @@ function hwInsertNote(pitch) {
     });
     segs.forEach(seg => { hwState.measures[seg.m].voices[v].push({ beat: seg.beat, dur: seg.dur, pitch: pitch, rest: false }); });
     for (let i = 0; i < segs.length - 1; i++) hwToggleTie(v, segs[i].m, segs[i].beat, segs[i + 1].m, segs[i + 1].beat);
+    // 附点只触发一次：输入一个附点音后自动熄灭
+    if (usedDot) { hwState.dotPending = false; hwSyncDurationUI(); }
     const last = segs[segs.length - 1];
     let nm = last.m, nb = last.beat + HW_DUR_BEATS[last.dur];
     if (nb >= hwMeasureBeats()) { nm++; nb = 0; }
@@ -4676,13 +4721,17 @@ function hwInsertRestAt(m, beat) {
     if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
-    const segs = hwSplitDuration(m, beat, hwState.currentDuration);
+    const effDur = hwEffectiveDuration();
+    const usedDot = effDur !== hwState.currentDuration;
+    const segs = hwSplitDuration(m, beat, effDur);
     segs.forEach(seg => {
         hwEnsureMeasure(seg.m);
         const db = HW_DUR_BEATS[seg.dur];
         hwState.measures[seg.m].voices[v] = hwState.measures[seg.m].voices[v].filter(nt => !hwNoteOverlaps(nt, seg.beat, db));
         hwState.measures[seg.m].voices[v].push({ beat: seg.beat, dur: seg.dur, rest: true });
     });
+    // 附点只触发一次：输入一个附点休止符后自动熄灭
+    if (usedDot) { hwState.dotPending = false; hwSyncDurationUI(); }
     const last = segs[segs.length - 1];
     let nm = last.m, nb = last.beat + HW_DUR_BEATS[last.dur];
     if (nb >= hwMeasureBeats()) { nm++; nb = 0; }
@@ -5798,6 +5847,9 @@ function hwSetupHomeworkEvents() {
     document.querySelectorAll('#hw-voice-float .vf-dur-btn').forEach(btn => btn.addEventListener('click', () => hwSetDuration(btn.dataset.dur)));
     // 「休」快捷按钮：在当前光标（虚线）位置插入休止符
     document.querySelectorAll('#hw-voice-float .vf-rest-btn').forEach(btn => btn.addEventListener('click', hwInsertRestAtCaret));
+    // 「点」附点开关 / 「连」连线模式开关（与顶部工具栏连线模式同步）
+    document.querySelectorAll('#hw-voice-float .vf-dot-btn').forEach(btn => btn.addEventListener('click', hwToggleDotPending));
+    document.querySelectorAll('#hw-voice-float .vf-tie-btn').forEach(btn => btn.addEventListener('click', hwToggleTieFloatMode));
     // 模式（音符/休止/橡皮/连线）
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => hwSetMode(btn.dataset.mode)));
     // 调号
