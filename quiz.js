@@ -1606,10 +1606,6 @@ const Quiz = (function () {
         pageManager.switchToPage('quiz-complete-page');
     }
 
-    function csvCell(v) {
-        const s = String(v == null ? '' : v);
-        return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-    }
     function downloadText(content, filename, mime) {
         const blob = new Blob([content], { type: mime + ';charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -1621,23 +1617,6 @@ const Quiz = (function () {
         const d = new Date();
         const p = n => String(n).padStart(2, '0');
         return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes());
-    }
-
-    function quizExportCsv() {
-        const r = quizComputeResult();
-        const ui = (typeof appState !== 'undefined' && appState.userInfo) ? appState.userInfo : {};
-        const header = ['姓名', '学校', '班级', '指导教师', '章节', '总分', '选择题得分', '判断题得分', '正确题数', '总题数', '交卷时间'];
-        const row = [
-            ui.name || '', ui.school || '', ui.majorClass || '', ui.teacher || '',
-            chapterTitle(session.chapterId),
-            r.totalScore,
-            (r.typeScores.choice ? r.typeScores.choice.got : ''),
-            (r.typeScores.judge ? r.typeScores.judge.got : ''),
-            r.correct, r.total,
-            new Date().toLocaleString('zh-CN')
-        ];
-        const csv = '\uFEFF' + header.map(csvCell).join(',') + '\n' + row.map(csvCell).join(',') + '\n';
-        downloadText(csv, '题库成绩_' + (ui.name || '学生') + '_' + fileTimestamp() + '.csv', 'text/csv');
     }
 
     // 导出成绩为图片（复用 app.js 的 downloadCanvasPng / wrapLines / addExportWatermark）
@@ -2366,7 +2345,6 @@ const Quiz = (function () {
         $('quiz-complete-back')?.addEventListener('click', () => pageManager.switchToPage('home-page'));
         $('quiz-complete-home')?.addEventListener('click', () => pageManager.switchToPage('home-page'));
         $('quiz-retry-btn')?.addEventListener('click', () => openStudentQuiz());
-        $('quiz-export-csv-btn')?.addEventListener('click', quizExportCsv);
         $('quiz-export-img-btn')?.addEventListener('click', quizExportImage);
     }
 

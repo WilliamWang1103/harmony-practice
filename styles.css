@@ -1293,6 +1293,7 @@ body {
 
 .end-page-buttons {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     justify-content: center;
 }
@@ -1300,6 +1301,20 @@ body {
 .btn.primary {
     background: #2196F3;
     color: white;
+}
+
+/* 交卷结束页「导出图片」：醒目的橙红渐变底色，方便学生一眼找到 */
+.btn.export-img {
+    background: linear-gradient(135deg, #FF9800, #F44336);
+    color: #fff;
+    font-weight: 700;
+    font-size: 1rem;
+    box-shadow: 0 4px 12px rgba(244, 67, 54, 0.45);
+}
+
+.btn.export-img:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(244, 67, 54, 0.55);
 }
 
 .btn.success {
