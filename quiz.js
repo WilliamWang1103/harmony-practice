@@ -12,12 +12,14 @@ const Quiz = (function () {
     const DRAFT_PREFIX = 'harmony_quiz_draft_';
     const TYPES = { choice: '选择题', judge: '判断题', link: '连接题', analysis: '分析题', harmonize: '配和声' };
 
-    let bank = [];            // 题库数组
+    let bank = [];            // 题库数组（按需累积已加载章节的题目）
     let manageChapter = 4;    // 管理页当前章节
     let session = null;       // 答题会话 { chapterId, questions, index, answers, submitted }
     let editState = null;     // 编辑弹窗状态 { id, imageDataUrl, judgeAnswer, xmlText, autoKey }
     let xmlRenderSeq = 0;     // 学生端谱例异步渲染序号（切题时丢弃过期结果）
-    let bankLoadedOnce = false;   // 题库是否已完成首次加载（bank-data.js 改为 async 后需等待）
+    let bankIndex = null;         // 章节索引 { version, chapters:[{id,count}] }
+    let loadedChapters = {};      // 已加载章节 id -> true
+    let publishedBaseline = [];   // 发布基线（所有已加载章节的原始题目，供增量补丁对比）
 
     // ==================== 工具 ====================
     function escapeHtml(s) {
@@ -125,7 +127,7 @@ const Quiz = (function () {
         return arr;
     }
     function buildBankPatch() {
-        const base = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : [];
+        const base = publishedBaseline.length ? publishedBaseline : bank;
         const baseMap = new Map(base.map(q => [q.id, q]));
         const curIds = new Set(bank.map(q => q && q.id));
         const updated = {}, added = [], deleted = [];
@@ -150,85 +152,79 @@ const Quiz = (function () {
             if (changed) updated[q.id] = diff;
         });
         return {
-            baseVersion: (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '',
+            baseVersion: (bankIndex && bankIndex.version) || (typeof window.__BANK_DATA_VERSION__ === 'string' ? window.__BANK_DATA_VERSION__ : ''),
             updated: updated, added: added, deleted: deleted
         };
     }
-    function loadBank() {
-        let localBank = null, localVer = '', dirty = false;
-        try {
-            const raw = localStorage.getItem(BANK_KEY);
-            if (raw) localBank = JSON.parse(raw);
-            localVer = localStorage.getItem(BANK_VER_KEY) || '';
-            dirty = localStorage.getItem(BANK_DIRTY_KEY) === '1';
-        } catch (e) { localBank = null; }
-        if (!Array.isArray(localBank)) localBank = null;
-
-        const fileBank = (typeof window.__BANK_DATA__ !== 'undefined' && Array.isArray(window.__BANK_DATA__)) ? window.__BANK_DATA__ : null;
-        const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
-
-        // 0) 新的轻量补丁优先：发布题库 + 本地增量修改
-        const patch = readBankPatch();
-        if (bankPatchHasChanges(patch)) {
-            bank = applyBankPatch(fileBank || [], patch);
-            try { if (fileVer) localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { }
-            return;
-        }
-
-        // 1) 发布文件比本机记录更新，且本机没有未导出的修改 → 采用发布题库（学生端自动同步）
-        if (fileBank && fileVer && !dirty && fileVer > localVer) {
-            bank = cloneBankArray(fileBank);
-            try {
-                // 关键：丢弃过期的本机副本，否则下一次打开会因"版本号一致"又把旧题库当本机题库用
-                if (localBank) localStorage.removeItem(BANK_KEY);
-                localStorage.setItem(BANK_VER_KEY, fileVer);
-            } catch (e) { }
-            return;
-        }
-        // 2) 本机题库优先：老师有未导出的修改，或本机导出的版本比线上更新（还没来得及上传）
-        if (localBank) { bank = localBank; return; }
-        // 3) 兜底：用发布文件（学生端常见路径）
-        if (fileBank) {
-            bank = cloneBankArray(fileBank);
-            if (fileVer) { try { localStorage.setItem(BANK_VER_KEY, fileVer); } catch (e) { } }
-            return;
-        }
-        bank = [];
+    // 动态加载一个脚本（用于按章节懒加载题库文件）
+    function injectScript(src, onload, onerror) {
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = false;
+        s.onload = onload || function () { };
+        s.onerror = onerror || function () { };
+        document.head.appendChild(s);
     }
-    // bank-data.js 改为 async 加载后，window.__BANK_DATA__ 可能晚于本脚本就绪：
-    // 首次进入题库前先等它（或超时走本机缓存兜底），避免学生端一直停在「题库正在加载」。
-    let bankWaiters = [];
-    let bankWaitTimer = null;
-    function ensureBankLoaded(onReady) {
-        const doLoad = () => {
-            loadBank();
-            bankLoadedOnce = true;
-            const cbs = bankWaiters.slice();
-            bankWaiters = [];
-            cbs.forEach(cb => { if (cb) cb(); });
+
+    // 把加载到的题目合并进 bank（按 id 去重）
+    function mergeQuestions(arr) {
+        if (!Array.isArray(arr)) return;
+        const ids = new Set(bank.map(q => q && q.id));
+        arr.forEach(q => { if (q && q.id && !ids.has(q.id)) { bank.push(q); ids.add(q.id); } });
+    }
+
+    // 只加载极小的章节索引（版本号 + 各章题目数），用于列出「综合考试」的章节清单
+    function loadBankIndex(onReady) {
+        if (bankIndex) { if (onReady) onReady(); return; }
+        if (window.__BANK_INDEX__ && Array.isArray(window.__BANK_INDEX__.chapters)) {
+            bankIndex = window.__BANK_INDEX__;
+            if (onReady) onReady();
+            return;
+        }
+        const ver = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
+        injectScript('bank-index.js?v=' + ver, () => {
+            bankIndex = (window.__BANK_INDEX__ && Array.isArray(window.__BANK_INDEX__.chapters))
+                ? window.__BANK_INDEX__ : { version: '', chapters: [] };
+            if (onReady) onReady();
+        }, () => {
+            bankIndex = { version: '', chapters: [] };
+            if (onReady) onReady();
+        });
+    }
+
+    // 按需加载某一章的题目（没点过的章节不会下载）
+    function ensureChapterLoaded(chapterId, onReady) {
+        if (loadedChapters[chapterId]) { if (onReady) onReady(); return; }
+        const ver = (bankIndex && bankIndex.version)
+            || (typeof window.__BANK_DATA_VERSION__ === 'string' ? window.__BANK_DATA_VERSION__ : '');
+        const key = '__BANK_DATA_CH' + chapterId + '__';
+        const finish = () => {
+            if (Array.isArray(window[key])) mergeQuestions(window[key]);
+            loadedChapters[chapterId] = true;
+            if (onReady) onReady();
         };
-        if (bankLoadedOnce) { if (onReady) onReady(); return; }
-        if (onReady) bankWaiters.push(onReady);
-        if (typeof window.__BANK_DATA__ === 'object' && Array.isArray(window.__BANK_DATA__)) {
-            if (bankWaitTimer) { clearInterval(bankWaitTimer); bankWaitTimer = null; }
-            doLoad();
-            return;
-        }
-        if (bankWaitTimer) return; // 已在轮询等待
-        let tries = 0;
-        bankWaitTimer = setInterval(() => {
-            tries++;
-            if (typeof window.__BANK_DATA__ === 'object' && Array.isArray(window.__BANK_DATA__)) {
-                clearInterval(bankWaitTimer);
-                bankWaitTimer = null;
-                doLoad();
-            } else if (tries >= 60) { // 约 30 秒仍没加载完：走本机缓存/空题库兜底
-                clearInterval(bankWaitTimer);
-                bankWaitTimer = null;
-                doLoad();
-            }
-        }, 500);
+        injectScript('bank-ch' + chapterId + '.js?v=' + ver, finish, finish);
     }
+
+    // 加载全部章节（教师管理 / 组卷用），并应用本机未导出的增量补丁
+    function loadBank(onReady) {
+        loadBankIndex(() => {
+            const ids = (bankIndex.chapters || []).map(c => String(c.id));
+            let i = 0;
+            const next = () => {
+                if (i >= ids.length) {
+                    publishedBaseline = cloneBankArray(bank);
+                    const patch = readBankPatch();
+                    if (bankPatchHasChanges(patch)) bank = applyBankPatch(bank, patch);
+                    if (onReady) onReady();
+                    return;
+                }
+                ensureChapterLoaded(ids[i++], next);
+            };
+            next();
+        });
+    }
+
     function saveBank() {
         try {
             const patch = buildBankPatch();
@@ -271,8 +267,9 @@ const Quiz = (function () {
             localStorage.setItem(BANK_VER_KEY, ver);
             localStorage.removeItem(BANK_DIRTY_KEY);
         } catch (e) { }
-        setHint('✅ 已导出 bank-data.js（版本 ' + ver + '）：请覆盖项目根目录同名文件并提交推送；'
-            + '再把 index.html 里的 bank-data.js?v= 改成 ' + ver + '，学生端即可立即取到新版');
+        setHint('✅ 已导出 bank-data.js（版本 ' + ver + '）：请覆盖项目根目录同名文件，然后运行 '
+            + '`python3 tools/build_bank.py` 重新生成分章题库，并把 index.html 里的 quiz.js?v= 版本号 +1 后提交推送；'
+            + '学生端即可按章节按需加载最新题库');
     }
 
     // ==================== docx 解析 ====================
@@ -1704,7 +1701,8 @@ const Quiz = (function () {
 
     // ==================== 页面入口 ====================
     function openManage() {
-        ensureBankLoaded(() => {
+        setHint('⏳ 题库正在加载…');
+        loadBank(() => {
             renderChapterSelect();
             renderQuestionList();
             setHint('');
@@ -1715,17 +1713,20 @@ const Quiz = (function () {
     function openStudentQuiz() {
         const hint = document.getElementById('practice-mode-hint');
         if (hint) hint.textContent = '题库正在加载，请稍候…';
-        ensureBankLoaded(() => {
-            const chaptersWithQs = chapters().filter(c => bank.some(q => Number(q.chapter) === Number(c.id)));
+        loadBankIndex(() => {
             const wrap = $('quiz-chapter-select-wrap');
             const list = $('quiz-chapter-list');
             $('quiz-question-wrap').style.display = 'none';
             wrap.style.display = '';
-            if (!chaptersWithQs.length) {
+            const chs = (bankIndex && bankIndex.chapters) || [];
+            // 按教材章节顺序列出有题的章节
+            const ordered = chapters().filter(c => chs.some(x => Number(x.id) === Number(c.id)));
+            if (!ordered.length) {
                 list.innerHTML = '<div class="bank-empty">题库暂无题目，请联系老师导入。</div>';
             } else {
-                list.innerHTML = chaptersWithQs.map(c => {
-                    const cnt = bank.filter(q => Number(q.chapter) === Number(c.id)).length;
+                list.innerHTML = ordered.map(c => {
+                    const meta = chs.find(x => Number(x.id) === Number(c.id));
+                    const cnt = (meta && meta.count) || 0;
                     return `<button class="quiz-chapter-btn" data-chapter="${c.id}">${c.title}<span class="quiz-chapter-cnt">${cnt} 题</span></button>`;
                 }).join('');
             }
@@ -1737,9 +1738,9 @@ const Quiz = (function () {
             pageManager.switchToPage('quiz-page');
             // 有未提交的暂存卷：提示继续作答（刷新/关闭浏览器后可恢复）
             const draft = quizReadDraft();
-            if (draft && chaptersWithQs.some(c => Number(c.id) === Number(draft.chapterId))) {
+            if (draft && ordered.some(c => Number(c.id) === Number(draft.chapterId))) {
                 if (confirm('检测到上次「' + chapterTitle(draft.chapterId) + '」还有未提交的作答，是否继续作答？')) {
-                    quizStart(draft.chapterId);
+                    ensureChapterLoaded(draft.chapterId, () => quizStart(draft.chapterId));
                 }
             }
         });
@@ -1789,9 +1790,12 @@ const Quiz = (function () {
         el.style.color = (Math.abs(total - 100) < 0.01) ? '#2e7d32' : '#c62828';
     }
     function openComposeModal() {
-        initComposeConfig();
-        renderComposeRows();
-        $('quiz-compose-modal').style.display = 'flex';
+        // 组卷需要用到全部章节的题目，先按需加载完整题库
+        loadBank(() => {
+            initComposeConfig();
+            renderComposeRows();
+            $('quiz-compose-modal').style.display = 'flex';
+        });
     }
     async function generateCompose() {
         const total = COMPOSE_TYPES.reduce((s, t) => s + (composeConfig[t].count || 0) * (composeConfig[t].score || 0), 0);
@@ -1822,21 +1826,33 @@ const Quiz = (function () {
         let html = '\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View></w:WordDocument></xml><![endif]--><style>body{font-family:SimSun,serif;font-size:14px;}img{height:auto;}.q{margin:10px 0;}h2{color:#333;}table{border-collapse:collapse;}</style></head><body>';
         html += `<h1 style="text-align:center;">和声学综合考试 · 第 ${index} 套</h1>`;
         html += '<p>姓名：__________　班级：__________　学号：__________</p>';
-        order.forEach((t, gi) => {
+        for (let gi = 0; gi < order.length; gi++) {
+            const t = order[gi];
             const typeQs = qs.filter(q => q.type === t);
-            if (!typeQs.length) return;
+            if (!typeQs.length) continue;
             const perScore = composeConfig[t].score;
             html += `<h2>${'一二三四五'[gi]}、${TYPES[t]}（每题 ${perScore} 分，共 ${typeQs.length} 题，${Math.round(perScore * typeQs.length * 10) / 10} 分）</h2>`;
-            typeQs.forEach((q, qi) => {
+            for (let qi = 0; qi < typeQs.length; qi++) {
+                const q = typeQs[qi];
                 html += `<div class="q"><p><b>${qi + 1}.</b> ${escapeHtml(q.text)}</p>`;
-                if (q.image) html += `<img src="${q.image}" width="${q.type === 'link' ? 302 : 567}">`;
+                if (q.musicxml) {
+                    // 有 MusicXML 的题直接渲染成谱例图（更清晰统一），清理过旧题干图后也不会缺图
+                    try {
+                        const png = await scoreToPng(q);
+                        html += `<img src="${png.dataUrl}" width="${q.type === 'link' ? 302 : 567}">`;
+                    } catch (e) {
+                        if (q.image) html += `<img src="${q.image}" width="${q.type === 'link' ? 302 : 567}">`;
+                    }
+                } else if (q.image) {
+                    html += `<img src="${q.image}" width="${q.type === 'link' ? 302 : 567}">`;
+                }
                 if (q.type === 'choice' && q.options.length) html += '<p>' + q.options.map(o => o.label + '. ' + escapeHtml(o.text)).join('　') + '</p>';
                 else if (q.type === 'judge') html += '<p>（　）　对 / 错</p>';
                 else if (q.type === 'link' || q.type === 'harmonize') html += '<p>（在五线谱上作答）</p>';
                 else if (q.type === 'analysis') html += '<p>调式调性：____________　和弦级数：____________________</p>';
                 html += '</div>';
-            });
-        });
+            }
+        }
         html += await buildAnswerSheet(qs);
         html += '</body></html>';
         downloadText(html, '和声学试卷_第' + index + '套.doc', 'application/msword');
@@ -2369,7 +2385,11 @@ const Quiz = (function () {
         });
         $('quiz-chapter-list')?.addEventListener('click', e => {
             const btn = e.target.closest('.quiz-chapter-btn');
-            if (btn) quizStart(btn.dataset.chapter);
+            if (btn) {
+                const hint = document.getElementById('practice-mode-hint');
+                if (hint) hint.textContent = '正在加载本章题库…';
+                ensureChapterLoaded(btn.dataset.chapter, () => quizStart(btn.dataset.chapter));
+            }
         });
         $('quiz-compose-entry')?.addEventListener('click', openComposeModal);
         $('quiz-compose-cancel')?.addEventListener('click', () => { $('quiz-compose-modal').style.display = 'none'; });
@@ -2399,7 +2419,7 @@ const Quiz = (function () {
     }
 
     function init() {
-        ensureBankLoaded();
+        loadBankIndex();   // 预热章节索引（极小），章节题目在进入具体章节时才按需加载
         bindEvents();
         startClock();
         refreshEntryVisibility();
@@ -2428,7 +2448,8 @@ const Quiz = (function () {
         clearLocalBank,
         bank: () => bank,
         bankVersion: () => {
-            const fileVer = (typeof window.__BANK_DATA_VERSION__ === 'string') ? window.__BANK_DATA_VERSION__ : '';
+            const fileVer = (bankIndex && bankIndex.version)
+                || (typeof window.__BANK_DATA_VERSION__ === 'string' ? window.__BANK_DATA_VERSION__ : '');
             let localVer = '';
             try { localVer = localStorage.getItem(BANK_VER_KEY) || ''; } catch (e) { }
             return { file: fileVer, local: localVer };
