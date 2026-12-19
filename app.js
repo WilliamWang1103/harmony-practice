@@ -1663,6 +1663,204 @@ function isTeacherUser() {
     const ui = (appState && appState.userInfo) || {};
     return String(ui.majorClass || '').trim() === '任课教师';
 }
+// ==================== 任课教师本机密码（仅保存哈希，不保存明文） ====================
+const TEACHER_PASSWORD_KEY = 'harmony_teacherPasswordHash_v1';
+const TEACHER_DEFAULT_PASSWORD = '112233';
+function hashTeacherPassword(value) {
+    let hash = 2166136261;
+    const text = String(value == null ? '' : value);
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return 'h' + (hash >>> 0).toString(16);
+}
+
+const teacherAuthManager = {
+    unlocked: false,
+    _success: null,
+    _cancel: null,
+
+    hasCustomPassword() {
+        try { return !!localStorage.getItem(TEACHER_PASSWORD_KEY); } catch (e) { return false; }
+    },
+    storedHash() {
+        try {
+            return localStorage.getItem(TEACHER_PASSWORD_KEY) || hashTeacherPassword(TEACHER_DEFAULT_PASSWORD);
+        } catch (e) {
+            return hashTeacherPassword(TEACHER_DEFAULT_PASSWORD);
+        }
+    },
+    verify(value) {
+        return hashTeacherPassword(value) === this.storedHash();
+    },
+    lock() {
+        this.unlocked = false;
+        this._success = null;
+        this._cancel = null;
+    },
+    require(success, cancel) {
+        if (this.unlocked) { if (success) success(); return; }
+        this._success = success || null;
+        this._cancel = cancel || null;
+        const input = document.getElementById('teacher-password-input');
+        const modal = document.getElementById('teacher-password-modal');
+        const error = document.getElementById('teacher-password-error');
+        const hint = document.getElementById('teacher-password-hint');
+        if (input) input.value = '';
+        if (error) error.textContent = '';
+        if (hint) hint.style.display = this.hasCustomPassword() ? 'none' : 'block';
+        if (modal) modal.style.display = 'flex';
+        setTimeout(() => { if (input) input.focus(); }, 30);
+    },
+    submit() {
+        const input = document.getElementById('teacher-password-input');
+        const error = document.getElementById('teacher-password-error');
+        if (!this.verify(input ? input.value : '')) {
+            if (error) error.textContent = '密码不正确，请重试';
+            if (input) { input.value = ''; input.focus(); }
+            return;
+        }
+        const modal = document.getElementById('teacher-password-modal');
+        if (modal) modal.style.display = 'none';
+        this.unlocked = true;
+        const cb = this._success;
+        this._success = null;
+        this._cancel = null;
+        if (cb) cb();
+    },
+    cancel() {
+        const modal = document.getElementById('teacher-password-modal');
+        if (modal) modal.style.display = 'none';
+        const cb = this._cancel;
+        this._success = null;
+        this._cancel = null;
+        if (cb) cb();
+    },
+    openChangePassword() {
+        this.require(() => {
+            const modal = document.getElementById('teacher-password-change-modal');
+            ['teacher-current-password', 'teacher-new-password', 'teacher-confirm-password'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
+            const error = document.getElementById('teacher-password-change-error');
+            if (error) error.textContent = '';
+            if (modal) modal.style.display = 'flex';
+        });
+    },
+    saveChangedPassword() {
+        const current = (document.getElementById('teacher-current-password') || {}).value || '';
+        const next = (document.getElementById('teacher-new-password') || {}).value || '';
+        const confirm = (document.getElementById('teacher-confirm-password') || {}).value || '';
+        const error = document.getElementById('teacher-password-change-error');
+        if (!this.verify(current)) { if (error) error.textContent = '当前密码不正确'; return; }
+        if (next.length < 4 || next.length > 20) { if (error) error.textContent = '新密码请设置为 4~20 位'; return; }
+        if (next !== confirm) { if (error) error.textContent = '两次输入的新密码不一致'; return; }
+        try { localStorage.setItem(TEACHER_PASSWORD_KEY, hashTeacherPassword(next)); }
+        catch (e) { if (error) error.textContent = '密码保存失败，请检查浏览器存储权限'; return; }
+        const modal = document.getElementById('teacher-password-change-modal');
+        if (modal) modal.style.display = 'none';
+        this.unlocked = true;
+        showSaveStatus('教师密码已更新', 'success');
+        setTimeout(hideSaveStatus, 1800);
+    }
+};
+
+// ==================== 用户信息（学生 / 任课教师双通道） ====================
+function currentRoleFromForm() {
+    const roleEl = document.getElementById('user-role');
+    return (roleEl && roleEl.value === 'teacher') ? 'teacher' : 'student';
+}
+function syncRoleForm(role) {
+    const roleEl = document.getElementById('user-role');
+    const classEl = document.getElementById('major-class');
+    const pwdBtn = document.getElementById('change-teacher-password');
+    if (role !== 'teacher' && role !== 'student') role = (roleEl && roleEl.value) || 'student';
+    if (roleEl) roleEl.value = role;
+    if (pwdBtn) pwdBtn.style.display = role === 'teacher' ? 'inline-flex' : 'none';
+    if (!classEl) return;
+    if (role === 'teacher') {
+        classEl.value = '任课教师';
+        classEl.readOnly = true;
+    } else {
+        classEl.readOnly = false;
+        if (classEl.value.trim() === '任课教师') classEl.value = '';
+    }
+}
+function refreshTeacherHomeEntry() {
+    const btn = document.getElementById('teacher-home-entry');
+    if (!btn) return;
+    const ui = appState.userInfo || {};
+    const ok = String(ui.majorClass || '').trim() === '任课教师'
+        && String(ui.name || '').trim() === '王向辉'
+        && String(ui.teacher || '').trim() === '王向辉';
+    btn.style.display = ok ? '' : 'none';
+}
+function showSaveStatus(message, type) {
+    const el = document.getElementById('save-status');
+    if (el) { el.textContent = message; el.className = 'save-status ' + type; el.style.display = 'block'; }
+}
+function hideSaveStatus() {
+    const el = document.getElementById('save-status');
+    if (el) { el.style.display = 'none'; el.textContent = ''; el.className = 'save-status'; }
+}
+function saveUserInfo() {
+    const role = currentRoleFromForm();
+    if (role === 'teacher' && !teacherAuthManager.unlocked) {
+        teacherAuthManager.require(() => saveUserInfo());
+        return;
+    }
+    syncRoleForm(role);
+    const school = (document.getElementById('school').value || '').trim();
+    const name = (document.getElementById('name').value || '').trim();
+    const teacher = (document.getElementById('teacher').value || '').trim();
+    const majorClass = role === 'teacher' ? '任课教师' : (document.getElementById('major-class').value || '').trim();
+    if (!school || !majorClass || !name || !teacher) { showSaveStatus('请填写所有用户信息', 'error'); return; }
+
+    const newKey = [school, majorClass, name].join('|');
+    const oldKey = currentUserKey();
+    const switched = !!(oldKey && oldKey !== newKey);
+    if (switched) saveProgress();
+    appState.userInfo = { school, majorClass, name, teacher, role, saved: true };
+    if (switched) {
+        const raw = localStorage.getItem(storageKeyForUser(newKey));
+        if (raw) loadProgress();
+        else resetAllLearningData();
+    }
+    saveProgress();
+    updateStats();
+    renderZhengSanHub();
+    refreshTeacherHomeEntry();
+    const btn = document.getElementById('quiz-teacher-entry');
+    if (btn) btn.style.display = majorClass === '任课教师' ? '' : 'none';
+    showSaveStatus(switched ? '已切换到用户：' + name : '信息已保存', 'success');
+    setTimeout(hideSaveStatus, 1800);
+}
+function switchUser() {
+    if (!confirm('切换用户会清空本机保存的用户信息，学习记录仍保留。确定切换吗？')) return;
+    teacherAuthManager.lock();
+    try { localStorage.removeItem('harmony_last_user'); } catch (e) { }
+    ['school', 'major-class', 'name', 'teacher'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.value = ''; el.readOnly = false; }
+    });
+    syncRoleForm('student');
+    appState.userInfo = { school: '', majorClass: '', name: '', teacher: '', role: 'student', saved: false };
+    resetAllLearningData();
+    updateStats();
+    renderZhengSanHub();
+    refreshTeacherHomeEntry();
+    const btn = document.getElementById('quiz-teacher-entry');
+    if (btn) btn.style.display = 'none';
+    showSaveStatus('已切换用户，请填写新用户信息', 'success');
+    setTimeout(hideSaveStatus, 2400);
+}
+function closeHarmonyModal(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.style.display = 'none';
+}
+
 function initChapterOverrides() {
     chapterOverrides = {};
     try {
@@ -5967,6 +6165,195 @@ function bindAppViewportHeight() {
     }
 }
 
+// 统一的设备类型识别（安装引导等处共用）
+function detectDeviceKind(ua) {
+    const s = String(ua || '');
+    const maxTouch = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0;
+    const iPad = /iPad/.test(s) || (/Macintosh/.test(s) && maxTouch > 1);
+    if (/MicroMessenger|wxwork|WeCom|Lark|DingTalk|QQ\//i.test(s)) return 'wechat';
+    if (/iPhone|iPad|iPod/i.test(s) || iPad) return 'ios';
+    if (/HarmonyOS|OpenHarmony|ArkWeb|HuaweiBrowser|HMSCore|HUAWEI/i.test(s)) return 'huawei';
+    if (/Android/i.test(s)) return 'android';
+    return 'desktop';
+}
+
+// ==================== 添加到桌面 / 创建快捷方式引导 ====================
+const installGuideManager = {
+    KEY: 'harmony_installGuide_v1',
+    state: { dismissed: false, installed: false, lastShownAt: 0 },
+    deferredPrompt: null,
+    _autoTimer: null,
+
+    init() {
+        this.state = this.readState();
+        if (this.isStandalone()) {
+            this.state.installed = true;
+            this.saveState();
+            this.hideEntry();
+            return;
+        }
+        this.bind();
+        if (this.hasSavedUser()) this.scheduleAutoShow();
+    },
+    readState() {
+        try {
+            const raw = localStorage.getItem(this.KEY);
+            const data = raw ? JSON.parse(raw) : null;
+            return Object.assign({ dismissed: false, installed: false, lastShownAt: 0 }, data || {});
+        } catch (e) { return { dismissed: false, installed: false, lastShownAt: 0 }; }
+    },
+    saveState() { try { localStorage.setItem(this.KEY, JSON.stringify(this.state)); } catch (e) { } },
+    isStandalone() {
+        try {
+            return window.matchMedia('(display-mode: standalone)').matches
+                || window.matchMedia('(display-mode: fullscreen)').matches
+                || navigator.standalone === true;
+        } catch (e) { return false; }
+    },
+    hasSavedUser() {
+        try {
+            const ui = appState && appState.userInfo;
+            return !!(ui && ui.name && ui.majorClass);
+        } catch (e) { return false; }
+    },
+    bind() {
+        const openBtn = document.getElementById('install-guide-open-btn');
+        if (openBtn) openBtn.addEventListener('click', () => this.open(true));
+        const closeBtn = document.getElementById('install-guide-close');
+        if (closeBtn) closeBtn.addEventListener('click', () => this.close(true));
+        const laterBtn = document.getElementById('install-guide-later');
+        if (laterBtn) laterBtn.addEventListener('click', () => this.close(true));
+        const primaryBtn = document.getElementById('install-guide-primary');
+        if (primaryBtn) primaryBtn.addEventListener('click', () => this.primaryAction());
+
+        window.addEventListener('beforeinstallprompt', event => {
+            event.preventDefault();
+            this.deferredPrompt = event;
+            this.render();
+        });
+        window.addEventListener('appinstalled', () => {
+            this.deferredPrompt = null;
+            this.state.installed = true;
+            this.state.dismissed = true;
+            this.saveState();
+            this.hideEntry();
+            this.close(false);
+        });
+    },
+    scheduleAutoShow() {
+        clearTimeout(this._autoTimer);
+        this._autoTimer = setTimeout(() => this.open(false), 700);
+    },
+    open(manual) {
+        if (this.isStandalone()) return;
+        if (!manual && (this.state.dismissed || this.state.installed)) return;
+        if (!manual && !this.hasSavedUser()) return;
+        if (!manual) {
+            const home = document.getElementById('home-page');
+            if (!home || !home.classList.contains('active')) return;
+        }
+        const modal = document.getElementById('install-guide-modal');
+        if (!modal || modal.style.display === 'flex') return;
+        this.render();
+        const checkbox = document.getElementById('install-guide-dont-show');
+        if (checkbox) checkbox.checked = false;
+        modal.style.display = 'flex';
+        this.state.lastShownAt = Date.now();
+        this.saveState();
+    },
+
+    render() {
+        const device = detectDeviceKind(navigator.userAgent || '');
+        const label = document.getElementById('install-guide-device-label');
+        const steps = document.getElementById('install-guide-steps');
+        const primary = document.getElementById('install-guide-primary');
+        if (!steps) return;
+        const labels = {
+            ios: 'iPhone / iPad · Safari',
+            android: 'Android · Chrome',
+            huawei: '华为 / 鸿蒙浏览器',
+            wechat: '微信 / 学习通等内嵌浏览器',
+            desktop: '电脑浏览器'
+        };
+        if (label) label.textContent = labels[device] || '当前设备';
+        const step = (n, text) => `<div class="install-guide-step"><span class="install-guide-step-num">${n}</span><span>${text}</span></div>`;
+        let html = '';
+        if (device === 'ios') {
+            html = step(1, '点击 Safari 底部（或顶部）的 <strong>分享</strong> 按钮')
+                + step(2, '在菜单中向下找到 <strong>“添加到主屏幕”</strong>')
+                + step(3, '点击右上角 <strong>“添加”</strong>，桌面就会出现“和声学”图标')
+                + '<p class="install-guide-tip">Safari 不支持网页一键安装，请按上面步骤操作。</p>';
+        } else if (device === 'huawei') {
+            html = step(1, '打开华为 / 鸿蒙系统浏览器的菜单')
+                + step(2, '选择 <strong>“添加到桌面”</strong> 或 <strong>“添加到主屏幕”</strong>')
+                + step(3, '确认后从桌面打开“和声学”')
+                + '<p class="install-guide-tip">不同鸿蒙版本的菜单名称可能不同；如果找不到，可改用 Edge 浏览器。</p>';
+        } else if (device === 'android') {
+            html = step(1, '点击浏览器右上角的 <strong>“⋮”</strong> 菜单')
+                + step(2, '选择 <strong>“添加到主屏幕”</strong> 或 <strong>“安装应用”</strong>')
+                + step(3, '点击“添加 / 安装”，以后从桌面直接打开')
+                + '<p class="install-guide-tip">如果出现系统安装提示，也可以直接点击“安装”。</p>';
+        } else if (device === 'wechat') {
+            html = step(1, '点击右上角 <strong>“…”</strong>')
+                + step(2, '选择 <strong>“在浏览器中打开”</strong>')
+                + step(3, '在系统浏览器中再按对应设备的步骤添加到桌面')
+                + '<p class="install-guide-tip">微信 / 学习通内嵌浏览器不能直接创建桌面图标。</p>';
+        } else {
+            html = step(1, '先看地址栏右侧有没有 <strong>安装</strong> 小图标；有的话直接点击它。')
+                + step(2, '没有图标时，点击右上角 <strong>“⋮”</strong> → <strong>“保存并分享”</strong>（旧版 Chrome 是“更多工具”）→ <strong>“安装页面为应用”</strong> 或 <strong>“创建快捷方式”</strong>')
+                + step(3, '如果只看到 <strong>“创建快捷方式”</strong>，选择它也可以；创建后从桌面、开始菜单或 <strong>chrome://apps</strong> 打开')
+                + '<p class="install-guide-tip">Chrome 版本不同，菜单名称可能略有差异；没有地址栏安装图标不代表失败，请按菜单路径操作。</p>';
+        }
+        steps.innerHTML = html;
+        if (primary) {
+            primary.textContent = this.deferredPrompt ? '立即添加到桌面' : '知道了，去添加';
+            primary.disabled = false;
+        }
+    },
+    async primaryAction() {
+        if (this.deferredPrompt) {
+            const prompt = this.deferredPrompt;
+            this.deferredPrompt = null;
+            try {
+                prompt.prompt();
+                const choice = await prompt.userChoice;
+                if (choice && choice.outcome === 'accepted') {
+                    this.state.installed = true;
+                    this.state.dismissed = true;
+                    this.saveState();
+                    this.hideEntry();
+                    this.close(false);
+                    return;
+                }
+            } catch (e) { /* 某些浏览器取消安装时抛错，继续展示步骤 */ }
+            this.render();
+            return;
+        }
+        this.close(true);
+    },
+    close(saveCheckbox) {
+        const modal = document.getElementById('install-guide-modal');
+        const checkbox = document.getElementById('install-guide-dont-show');
+        if (saveCheckbox && checkbox && checkbox.checked) {
+            this.state.dismissed = true;
+            this.saveState();
+        }
+        if (modal) modal.style.display = 'none';
+    },
+    hideEntry() {
+        const btn = document.getElementById('install-guide-open-btn');
+        if (btn) btn.style.display = 'none';
+    }
+};
+
+function registerAppServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    if (!/^https?:$/.test(location.protocol)) return;
+    navigator.serviceWorker.register('sw.js').catch(err => {
+        console.warn('Service Worker 注册失败（不影响正常使用）', err);
+    });
+}
+
 // 初始化
 function bootApp() {
     initializeChapterProgress();
@@ -5978,23 +6365,14 @@ function bootApp() {
     document.getElementById('major-class').value = appState.userInfo.majorClass;
     document.getElementById('name').value = appState.userInfo.name;
     document.getElementById('teacher').value = appState.userInfo.teacher;
-    document.getElementById('save-user').addEventListener('click', () => {
-        const [school, majorClass, name, teacher] = ['school', 'major-class', 'name', 'teacher'].map(id => document.getElementById(id).value.trim());
-        if (!school || !majorClass || !name || !teacher) { alert('请填写所有信息'); return; }
-        const newKey = [school, majorClass, name].join('|');
-        const oldKey = currentUserKey();
-        const switched = !!(oldKey && oldKey !== newKey);
-        if (switched) saveProgress(); // 先把旧用户的数据保存到旧用户的存储
-        appState.userInfo = { school, majorClass, name, teacher, saved: true };
-        if (switched) {
-            const raw = localStorage.getItem(storageKeyForUser(newKey));
-            if (raw) loadProgress(); // 已有该用户的数据：加载
-            else resetAllLearningData(); // 新用户：全部归零
-        }
-        saveProgress();
-        updateStats();
-        renderZhengSanHub();
-        alert(switched ? '已切换到用户：' + name : '信息已保存');
+    syncRoleForm(appState.userInfo.role || (appState.userInfo.majorClass === '任课教师' ? 'teacher' : 'student'));
+    refreshTeacherHomeEntry();
+    document.getElementById('save-user').addEventListener('click', saveUserInfo);
+    document.getElementById('switch-user')?.addEventListener('click', switchUser);
+    document.getElementById('change-teacher-password')?.addEventListener('click', () => teacherAuthManager.openChangePassword());
+    document.getElementById('user-role')?.addEventListener('change', () => syncRoleForm(currentRoleFromForm()));
+    document.getElementById('teacher-home-entry')?.addEventListener('click', () => {
+        window.open('https://williamwang1103.github.io/home.html', '_blank');
     });
     document.querySelectorAll('.practice-mode-btn').forEach(btn => btn.addEventListener('click', () => handleModeSelection(btn.dataset.mode)));
     document.getElementById('back-from-zheng-san')?.addEventListener('click', () => pageManager.switchToPage('home-page'));
@@ -6099,6 +6477,8 @@ function bootApp() {
     renderZhengSanHub();
     updateAllClocks();
     hwSetupHomeworkEvents();
+    installGuideManager.init();
+    registerAppServiceWorker();
     bindAppViewportHeight();
     setupChapterEditEvents();
     if (document.getElementById('pianoKeyboard')) buildNewPiano();

@@ -1,0 +1,28 @@
+{
+  "name": "基础和声学综合训练系统",
+  "short_name": "和声学",
+  "description": "基础和声学综合训练系统：正三和弦、属七和弦、副三和弦、七和弦与模进、离调转调、综合考试与题库练习。",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#1e3c72",
+  "theme_color": "#1e3c72",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

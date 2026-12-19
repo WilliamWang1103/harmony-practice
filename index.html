@@ -6,8 +6,16 @@
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>基础和声学综合训练系统</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" href="icons/icon-192.png">
+    <meta name="theme-color" content="#1e3c72">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon-180.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="和声学">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="styles.css?v=2026121624">
+    <link rel="stylesheet" href="styles.css?v=2026121920">
 </head>
 
 <body>
@@ -26,16 +34,23 @@
                     <p class="welcome-message">欢迎使用内蒙古民族大学音乐学院学习陪伴程序</p>
                 </div>
 
-                <!-- 学生信息模块 -->
+                <!-- 用户信息模块 -->
                 <div class="user-info-card">
-                    <h3>学生信息</h3>
+                    <h3>用户信息</h3>
+                    <div class="form-group">
+                        <label for="user-role">身份</label>
+                        <select id="user-role" class="form-input">
+                            <option value="student">学生</option>
+                            <option value="teacher">任课教师</option>
+                        </select>
+                    </div>
                     <div class="form-group">
                         <label for="school">学校</label>
                         <input type="text" id="school" class="form-input" placeholder="内蒙古民族大学音乐学院">
                     </div>
                     <div class="form-group">
                         <label for="major-class">专业班级</label>
-                        <input type="text" id="major-class" class="form-input" placeholder="2025 级音乐学 1 班">
+                        <input type="text" id="major-class" class="form-input" placeholder="学生填写专业班级；任课教师自动填「任课教师」">
                     </div>
                     <div class="form-group">
                         <label for="name">姓名</label>
@@ -46,8 +61,13 @@
                         <label for="teacher">指导教师</label>
                         <input type="text" id="teacher" class="form-input" placeholder="王向辉">
                     </div>
-                    <button id="save-user" class="btn save">保存信息</button>
+                    <div class="user-actions">
+                        <button id="save-user" class="btn save">保存信息</button>
+                        <button id="switch-user" class="btn switch-user" type="button">切换用户</button>
+                    </div>
+                    <button id="change-teacher-password" class="install-guide-entry" type="button" style="display:none;">🔑 修改教师密码</button>
                     <div id="save-status" class="save-status"></div>
+                    <button id="install-guide-open-btn" class="install-guide-entry" type="button">📲 添加到桌面</button>
                     <button id="clear-bank-cache" class="btn btn-small bank-clear-btn"
                         title="只清除本机题库缓存，不影响学习进度和答题成绩">🧹 题库不更新？清除本机题库</button>
                 </div>
@@ -79,6 +99,8 @@
                     <div class="quiz-entry-grid">
                         <button id="quiz-teacher-entry" class="quiz-entry-btn teacher"
                             style="display:none;"><i class="fas fa-gears"></i><span>题库管理</span></button>
+                        <button id="teacher-home-entry" class="quiz-entry-btn teacher"
+                            style="display:none;"><i class="fas fa-user"></i><span>返回个人主页</span></button>
                     </div>
                 </div>
             </div>
@@ -538,6 +560,91 @@
         </div>
     </div>
 
+    <!-- 任课教师密码验证 -->
+    <div id="teacher-password-modal" class="modal" style="display: none;">
+        <div class="modal-content teacher-auth-modal">
+            <div class="modal-header">
+                <h3><i class="fas fa-key"></i> 任课教师验证</h3>
+                <button class="modal-close" type="button" onclick="teacherAuthManager.cancel()"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body">
+                <p class="teacher-auth-desc">任课教师身份需要密码验证。验证成功后才能切换为教师并管理题库与教学内容。</p>
+                <div class="form-group">
+                    <label for="teacher-password-input">教师密码</label>
+                    <input id="teacher-password-input" type="password" class="form-input" inputmode="numeric" autocomplete="current-password" placeholder="请输入任课教师密码">
+                </div>
+                <div id="teacher-password-error" class="teacher-auth-error"></div>
+                <p id="teacher-password-hint" class="teacher-auth-hint">请先用默认密码登录，登录后请及时修改密码。</p>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn secondary" type="button" onclick="teacherAuthManager.cancel()">取消</button>
+                <button class="modal-btn primary" type="button" onclick="teacherAuthManager.submit()">进入教师模式</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 修改任课教师密码 -->
+    <div id="teacher-password-change-modal" class="modal" style="display: none;">
+        <div class="modal-content teacher-auth-modal">
+            <div class="modal-header">
+                <h3><i class="fas fa-lock"></i> 修改教师密码</h3>
+                <button class="modal-close" type="button" onclick="closeHarmonyModal('teacher-password-change-modal')"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="teacher-current-password">当前密码</label>
+                    <input id="teacher-current-password" type="password" class="form-input" inputmode="numeric" autocomplete="current-password" placeholder="请输入当前教师密码">
+                </div>
+                <div class="form-group">
+                    <label for="teacher-new-password">新密码</label>
+                    <input id="teacher-new-password" type="password" class="form-input" inputmode="numeric" autocomplete="new-password" placeholder="建议 6~20 位，例如 123456">
+                </div>
+                <div class="form-group">
+                    <label for="teacher-confirm-password">确认新密码</label>
+                    <input id="teacher-confirm-password" type="password" class="form-input" inputmode="numeric" autocomplete="new-password" placeholder="请再次输入新密码">
+                </div>
+                <div id="teacher-password-change-error" class="teacher-auth-error"></div>
+                <p class="teacher-auth-hint">密码只保存在本机浏览器，用于防止学生误切换为教师身份；忘记密码需清除本机教师密码记录后恢复初始密码。</p>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn secondary" type="button" onclick="closeHarmonyModal('teacher-password-change-modal')">取消</button>
+                <button class="modal-btn primary" type="button" onclick="teacherAuthManager.saveChangedPassword()">保存新密码</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 添加到桌面 / 创建快捷方式引导 -->
+    <div id="install-guide-modal" class="modal" style="display: none;">
+        <div class="modal-content install-guide-modal">
+            <div class="modal-header">
+                <h3><i class="fas fa-mobile-alt"></i> 添加到桌面</h3>
+                <button id="install-guide-close" class="modal-close" type="button" aria-label="关闭">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="install-guide-hero">
+                    <div class="install-guide-icon">📲</div>
+                    <div>
+                        <div class="install-guide-title">把和声学放到桌面，下次一键打开</div>
+                        <p class="install-guide-desc">添加到桌面后，不用每次重新找网址或进入学习通翻资料。</p>
+                    </div>
+                </div>
+                <div id="install-guide-device-label" class="install-guide-device-label"></div>
+                <div id="install-guide-steps" class="install-guide-steps"></div>
+                <label class="install-guide-check">
+                    <input type="checkbox" id="install-guide-dont-show">
+                    <span>下次不再显示</span>
+                </label>
+            </div>
+            <div class="modal-footer">
+                <button id="install-guide-later" class="modal-btn secondary" type="button">稍后再说</button>
+                <button id="install-guide-primary" class="modal-btn primary" type="button">知道了，去添加</button>
+            </div>
+        </div>
+    </div>
+
+
     <!-- 和声分析练习模态框（谱例 + 调标记/和弦标记留白） -->
     <div id="analysis-modal" class="analysis-modal" style="display:none;">
         <div class="analysis-modal-box">
@@ -718,7 +825,7 @@
     <script src="lib/vexflow-min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script src="chapter-data.js"></script>
-    <script src="app.js?v=2026121624"></script>
+    <script src="app.js?v=2026121920"></script>
     <script src="bank-data.js?v=202612142326"></script>
     <script src="quiz.js?v=2026121625"></script>
 </body>
