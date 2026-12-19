@@ -4326,6 +4326,8 @@ function hwToggleDotPending() {
         hwSetStatus('附点仅支持二分、四分、八分音符，请先选择二分 / 四分 / 八分时值', true);
         return;
     }
+    // 离开「标记」选项卡（点了附点按钮）时，自动切回输入音符模式
+    if (hwState.mode === 'label') hwSetMode('note');
     hwState.dotPending = !hwState.dotPending;
     hwSyncDurationUI();
     hwUpdateStatus();
@@ -4339,6 +4341,8 @@ function hwToggleTieFloatMode() {
 }
 function hwSetDuration(dur) {
     if (!hwState || !HW_DUR_BEATS[dur]) return;
+    // 离开「标记」选项卡（点了时值按钮）时，自动切回输入音符模式
+    if (hwState.mode === 'label') hwSetMode('note');
     hwState.currentDuration = dur;
     // 直接选了带附点时值（hd/qd/8d），或选到不支持附点的时值（w/16）时，取消待用附点
     if (/d$/.test(dur) || !HW_DOT_MAP[dur]) hwState.dotPending = false;
@@ -4864,6 +4868,8 @@ function hwSetVoice(voice) {
         hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true);
         return;
     }
+    // 离开「标记」选项卡（点了声部按钮）时，自动切回输入音符模式
+    if (hwState.mode === 'label') hwSetMode('note');
     hwState.currentVoice = voice;
     hwState.tieStart = null;
     document.querySelectorAll('#homework-content .voice-btn').forEach(b => b.classList.toggle('active', b.dataset.voice === hwState.currentVoice));
@@ -4894,6 +4900,8 @@ function hwSyncVoiceFloat() {
 function hwInsertNote(pitch) {
     if (!hwState.caret) { hwSetStatus('请先点击谱面选择拍位', true); return; }
     if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，请在 A / T / B 声部作答', true); return; }
+    // 离开「标记」选项卡（点琴键输入音符）时，自动切回输入音符模式
+    if (hwState.mode === 'label') hwSetMode('note');
     hwSnapshot();
     const v = hwState.currentVoice;
     const effDur = hwEffectiveDuration();
@@ -4941,6 +4949,8 @@ function hwInsertRestAt(m, beat) {
 function hwInsertRestAtCaret() {
     if (!hwState) return;
     if (!hwState.caret) { hwSetStatus('请先点击谱面选择拍位（虚线位置），再点「休」', true); return; }
+    // 离开「标记」选项卡（点了「休」按钮）时，自动切回输入音符模式
+    if (hwState.mode === 'label') hwSetMode('note');
     hwInsertRestAt(hwState.caret.m, hwState.caret.beat);
 }
 function hwDeleteAt(m, beat) {
@@ -6020,8 +6030,8 @@ function hwActivateTab(name) {
     document.querySelectorAll('#homework-content .tb-panel').forEach(p => {
         p.classList.toggle('active', p.dataset.panel === name);
     });
-    if (name === 'edit') hwSetMode('note');
-    else if (name === 'chord') hwSetMode('label');
+    if (name === 'chord') hwSetMode('label');
+    else if (name === 'edit' || hwState.mode === 'label') hwSetMode('note');
     return hit;
 }
 // 答题页：学生还没选调时，提示本题含调性判断（练习模式不会出现）
