@@ -5788,10 +5788,76 @@ function showImagePreview(url) {
     img.src = url;
     modal.style.display = 'flex';
 }
+// ==================== 华为 / 鸿蒙导出图片 ====================
+// blob: URL 在华为 / 鸿蒙浏览器里无法下载或长按保存；改为把 Blob 写入 Service Worker 的
+// 截图缓存，生成一个同源 https 的 /__screenshot/ 虚拟地址，交给下载器或长按保存。
+const SCREENSHOT_SW_CACHE = 'harmony-screenshot-v1';
+function isScreenshotServiceWorkerControlled() {
+    return typeof navigator !== 'undefined'
+        && 'serviceWorker' in navigator
+        && !!navigator.serviceWorker
+        && !!navigator.serviceWorker.controller;
+}
+function buildScreenshotVirtualUrl(fileName) {
+    try {
+        const base = String(fileName || 'screenshot.png').replace(/[^\w.\-]+/g, '_').replace(/\.(png|jpe?g)$/i, '');
+        const rand = Math.random().toString(36).slice(2, 8);
+        return new URL('__screenshot/' + Date.now() + '-' + rand + '-' + base + '.png', location.href).href;
+    } catch (e) { return ''; }
+}
+function createScreenshotVirtualUrl(blob, fileName) {
+    if (!blob || typeof caches === 'undefined' || typeof Response === 'undefined') return Promise.resolve('');
+    if (!isScreenshotServiceWorkerControlled()) return Promise.resolve('');
+    const href = buildScreenshotVirtualUrl(fileName);
+    if (!href) return Promise.resolve('');
+    return caches.open(SCREENSHOT_SW_CACHE).then(cache => {
+        const clearOld = (typeof cache.keys === 'function')
+            ? cache.keys().then(keys => Promise.all(keys.map(k => cache.delete(k)))).catch(() => { })
+            : Promise.resolve();
+        return clearOld
+            .then(() => cache.put(href, new Response(blob, { headers: { 'Content-Type': blob.type || 'image/png' } })))
+            .then(() => fetch(href).then(resp => {
+                if (!resp || !resp.ok) return '';
+                const ct = resp.headers ? (resp.headers.get('Content-Type') || '') : '';
+                return ct.indexOf('image/') === 0 ? href : '';
+            }).catch(() => ''));
+    }).catch(() => '');
+}
 // 把绘制好的 canvas 下载为 PNG（baseName 不含扩展名，如「习题_20261011_1530」）
 function downloadCanvasPng(canvas, baseName, onDone) {
     addExportWatermark(canvas);
     canvas.toBlob(blob => {
+        const fileName = baseName + '.png';
+        const device = detectDeviceKind(navigator.userAgent || '');
+        if (device === 'huawei') {
+            // 华为 / 鸿蒙：优先用同源虚拟图片地址（普通 https 图片，可下载/长按保存）
+            createScreenshotVirtualUrl(blob, fileName).then(virtualUrl => {
+                if (virtualUrl) {
+                    try {
+                        const a = document.createElement('a');
+                        a.href = virtualUrl;
+                        a.download = fileName;
+                        a.click();
+                    } catch (e) { }
+                    // 弹出预览，保证可长按图片保存到相册（华为最稳的方式）
+                    showImagePreview(virtualUrl);
+                    if (onDone) onDone();
+                } else {
+                    // SW 尚未接管（例如首次打开还没被控制）：退回原来的下载/预览逻辑
+                    const url = URL.createObjectURL(blob);
+                    if (isWebViewEnv()) showImagePreview(url);
+                    else {
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = fileName;
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 3000);
+                        if (onDone) onDone();
+                    }
+                }
+            });
+            return;
+        }
         const url = URL.createObjectURL(blob);
         if (isWebViewEnv()) {
             // 内嵌浏览器：弹预览让用户长按保存，不弹下载框
@@ -5799,7 +5865,7 @@ function downloadCanvasPng(canvas, baseName, onDone) {
         } else {
             const a = document.createElement('a');
             a.href = url;
-            a.download = baseName + '.png';
+            a.download = fileName;
             a.click();
             setTimeout(() => URL.revokeObjectURL(url), 3000);
             if (onDone) onDone();
