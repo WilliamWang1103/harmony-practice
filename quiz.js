@@ -17,6 +17,7 @@ const Quiz = (function () {
     let session = null;       // 答题会话 { chapterId, questions, index, answers, submitted }
     let editState = null;     // 编辑弹窗状态 { id, imageDataUrl, judgeAnswer, xmlText, autoKey }
     let xmlRenderSeq = 0;     // 学生端谱例异步渲染序号（切题时丢弃过期结果）
+    let bankLoadedOnce = false;   // 题库是否已完成首次加载（bank-data.js 改为 async 后需等待）
 
     // ==================== 工具 ====================
     function escapeHtml(s) {
@@ -193,6 +194,40 @@ const Quiz = (function () {
             return;
         }
         bank = [];
+    }
+    // bank-data.js 改为 async 加载后，window.__BANK_DATA__ 可能晚于本脚本就绪：
+    // 首次进入题库前先等它（或超时走本机缓存兜底），避免学生端一直停在「题库正在加载」。
+    let bankWaiters = [];
+    let bankWaitTimer = null;
+    function ensureBankLoaded(onReady) {
+        const doLoad = () => {
+            loadBank();
+            bankLoadedOnce = true;
+            const cbs = bankWaiters.slice();
+            bankWaiters = [];
+            cbs.forEach(cb => { if (cb) cb(); });
+        };
+        if (bankLoadedOnce) { if (onReady) onReady(); return; }
+        if (onReady) bankWaiters.push(onReady);
+        if (typeof window.__BANK_DATA__ === 'object' && Array.isArray(window.__BANK_DATA__)) {
+            if (bankWaitTimer) { clearInterval(bankWaitTimer); bankWaitTimer = null; }
+            doLoad();
+            return;
+        }
+        if (bankWaitTimer) return; // 已在轮询等待
+        let tries = 0;
+        bankWaitTimer = setInterval(() => {
+            tries++;
+            if (typeof window.__BANK_DATA__ === 'object' && Array.isArray(window.__BANK_DATA__)) {
+                clearInterval(bankWaitTimer);
+                bankWaitTimer = null;
+                doLoad();
+            } else if (tries >= 60) { // 约 30 秒仍没加载完：走本机缓存/空题库兜底
+                clearInterval(bankWaitTimer);
+                bankWaitTimer = null;
+                doLoad();
+            }
+        }, 500);
     }
     function saveBank() {
         try {
@@ -1669,39 +1704,45 @@ const Quiz = (function () {
 
     // ==================== 页面入口 ====================
     function openManage() {
-        renderChapterSelect();
-        renderQuestionList();
-        setHint('');
-        pageManager.switchToPage('bank-manage-page');
+        ensureBankLoaded(() => {
+            renderChapterSelect();
+            renderQuestionList();
+            setHint('');
+            pageManager.switchToPage('bank-manage-page');
+        });
     }
 
     function openStudentQuiz() {
-        const chaptersWithQs = chapters().filter(c => bank.some(q => Number(q.chapter) === Number(c.id)));
-        const wrap = $('quiz-chapter-select-wrap');
-        const list = $('quiz-chapter-list');
-        $('quiz-question-wrap').style.display = 'none';
-        wrap.style.display = '';
-        if (!chaptersWithQs.length) {
-            list.innerHTML = '<div class="bank-empty">题库暂无题目，请联系老师导入。</div>';
-        } else {
-            list.innerHTML = chaptersWithQs.map(c => {
-                const cnt = bank.filter(q => Number(q.chapter) === Number(c.id)).length;
-                return `<button class="quiz-chapter-btn" data-chapter="${c.id}">${c.title}<span class="quiz-chapter-cnt">${cnt} 题</span></button>`;
-            }).join('');
-        }
-        const composeBtn = $('quiz-compose-entry');
-        if (composeBtn) {
-            const majorClass = (typeof appState !== 'undefined' && appState.userInfo) ? (appState.userInfo.majorClass || '') : '';
-            composeBtn.style.display = (majorClass === '任课教师') ? '' : 'none';
-        }
-        pageManager.switchToPage('quiz-page');
-        // 有未提交的暂存卷：提示继续作答（刷新/关闭浏览器后可恢复）
-        const draft = quizReadDraft();
-        if (draft && chaptersWithQs.some(c => Number(c.id) === Number(draft.chapterId))) {
-            if (confirm('检测到上次「' + chapterTitle(draft.chapterId) + '」还有未提交的作答，是否继续作答？')) {
-                quizStart(draft.chapterId);
+        const hint = document.getElementById('practice-mode-hint');
+        if (hint) hint.textContent = '题库正在加载，请稍候…';
+        ensureBankLoaded(() => {
+            const chaptersWithQs = chapters().filter(c => bank.some(q => Number(q.chapter) === Number(c.id)));
+            const wrap = $('quiz-chapter-select-wrap');
+            const list = $('quiz-chapter-list');
+            $('quiz-question-wrap').style.display = 'none';
+            wrap.style.display = '';
+            if (!chaptersWithQs.length) {
+                list.innerHTML = '<div class="bank-empty">题库暂无题目，请联系老师导入。</div>';
+            } else {
+                list.innerHTML = chaptersWithQs.map(c => {
+                    const cnt = bank.filter(q => Number(q.chapter) === Number(c.id)).length;
+                    return `<button class="quiz-chapter-btn" data-chapter="${c.id}">${c.title}<span class="quiz-chapter-cnt">${cnt} 题</span></button>`;
+                }).join('');
             }
-        }
+            const composeBtn = $('quiz-compose-entry');
+            if (composeBtn) {
+                const majorClass = (typeof appState !== 'undefined' && appState.userInfo) ? (appState.userInfo.majorClass || '') : '';
+                composeBtn.style.display = (majorClass === '任课教师') ? '' : 'none';
+            }
+            pageManager.switchToPage('quiz-page');
+            // 有未提交的暂存卷：提示继续作答（刷新/关闭浏览器后可恢复）
+            const draft = quizReadDraft();
+            if (draft && chaptersWithQs.some(c => Number(c.id) === Number(draft.chapterId))) {
+                if (confirm('检测到上次「' + chapterTitle(draft.chapterId) + '」还有未提交的作答，是否继续作答？')) {
+                    quizStart(draft.chapterId);
+                }
+            }
+        });
     }
 
     // 根据「专业班级」栏是否为「任课教师」控制教师入口可见性
@@ -2358,7 +2399,7 @@ const Quiz = (function () {
     }
 
     function init() {
-        loadBank();
+        ensureBankLoaded();
         bindEvents();
         startClock();
         refreshEntryVisibility();
