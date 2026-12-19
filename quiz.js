@@ -1629,7 +1629,7 @@ const Quiz = (function () {
         const F = '-apple-system,PingFang SC,Microsoft YaHei,sans-serif';
 
         const blocks = [];
-        blocks.push({ text: '🎼 题库测试成绩单', font: 'bold 22px ' + F, lineH: 34, color: '#6a1b9a' });
+        blocks.push({ text: '🎼 章节测验成绩单', font: 'bold 22px ' + F, lineH: 34, color: '#6a1b9a' });
         blocks.push({ text: '姓名：' + (ui.name || '—') + '    班级：' + (ui.majorClass || '—') + '    学校：' + (ui.school || '—'), font: '13px ' + F, lineH: 20, color: '#555' });
         blocks.push({ text: '指导教师：' + (ui.teacher || '—') + '    章节：' + chapterTitle(session.chapterId), font: '13px ' + F, lineH: 20, color: '#555' });
         blocks.push({ text: '总分：' + r.totalScore + ' 分    正确题数：' + r.correct + ' / ' + r.total, font: 'bold 16px ' + F, lineH: 24, color: '#c62828' });
