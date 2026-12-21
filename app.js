@@ -4822,6 +4822,27 @@ function hwDrawCheckResults() {
         svg.appendChild(t);
     });
 }
+// 自适应吸附：按该小节四声部里已存在音符的最小时值确定点击吸附单位（4/2/1/0.5 拍）
+function hwSnapUnitForMeasure(mi) {
+    let minBeats = Infinity;
+    HW_VOICES.forEach(v => {
+        const arr = (hwState.measures[mi] && hwState.measures[mi].voices && hwState.measures[mi].voices[v]) || [];
+        arr.forEach(nt => {
+            const d = HW_DUR_BEATS[nt.dur];
+            if (d && d > 0 && d < minBeats) minBeats = d;
+        });
+    });
+    if (!isFinite(minBeats) || minBeats <= 0) return 0.5;
+    if (minBeats >= 4) return 4;
+    if (minBeats >= 2) return 2;
+    if (minBeats >= 1) return 1;
+    if (minBeats >= 0.5) return 0.5;
+    return 0.25;
+}
+function hwSnapBeat(mi, rawBeat) {
+    const unit = hwSnapUnitForMeasure(mi);
+    return Math.round(rawBeat / unit) * unit;
+}
 function hwNearestIdx(xs, x) { let idx = 0, min = Infinity; xs.forEach((v, i) => { const d = Math.abs(v - x); if (d < min) { min = d; idx = i; } }); return idx; }
 function hwLocate(x, y) {
     const sys = hwState.ui.systems.find(s => y >= s.y1 && y <= s.y2);
@@ -4831,7 +4852,7 @@ function hwLocate(x, y) {
     if (mi == null) return null;
     const g = hwState.ui.measureGeom[mi];
     const idx = hwNearestIdx(g.beatXs, x);
-    return { type: 'beat', measure: mi, beat: idx * 0.25 };
+    return { type: 'beat', measure: mi, beat: hwSnapBeat(mi, idx * 0.25) };
 }
 function hwUpdateStatus() {
     let caret = '未选择';
@@ -4953,11 +4974,16 @@ function hwInsertRestAtCaret() {
     if (hwState.mode === 'label') hwSetMode('note');
     hwInsertRestAt(hwState.caret.m, hwState.caret.beat);
 }
-function hwDeleteAt(m, beat) {
+function hwDeleteNoteAt(m, beat) {
     if (hwVoiceLocked(hwState.currentVoice)) { hwSetStatus('本题旋律声部已给出并锁定，不能删除', true); return; }
     hwSnapshot();
     const v = hwState.currentVoice;
     hwState.measures[m].voices[v] = hwState.measures[m].voices[v].filter(nt => { const s = hwNoteSpan(nt); return !(s[0] <= beat && beat < s[1]); });
+    hwRender();
+}
+// 只擦和弦标记（不连带音符）：用于修改某和弦标记时，避免把低音一起删掉
+function hwDeleteLabelAt(m, beat) {
+    hwSnapshot();
     hwState.measures[m].chordLabels = hwState.measures[m].chordLabels.filter(l => l.beat !== beat);
     hwRender();
 }
@@ -5078,6 +5104,55 @@ function hwCheckLabelMatch(lbl, info) {
     if (!info.func) return false;
     if (lbl.func === 'K') return (info.func === 'T' || info.func === 't') && info.inv === '64';
     return lbl.func === info.func && lbl.inv === info.inv;
+}
+// 连接题：学生标记与题干要求的和弦功能/转位是否一致
+function hwLabelMatchesExpected(lbl, exp) {
+    if (!lbl || !exp) return false;
+    const inv = lbl.inv || 'none';
+    const expInv = exp.inv || 'none';
+    if (exp.func === 'K') return lbl.func === 'K' && inv === '64';
+    return lbl.func === exp.func && inv === expInv;
+}
+// 连接题：题干要求的排列法 / 单复音程等写作规则的提示性扣分
+function hwChordTonesPcs(ident) {
+    const root = ident.root;
+    const minorThird = ['minor', 'dim', 'min7', 'halfdim7', 'dim7'].includes(ident.quality);
+    const dimFifth = ['dim', 'halfdim7', 'dim7'].includes(ident.quality);
+    const third = ((root + (minorThird ? 3 : 4)) % 12 + 12) % 12;
+    const fifth = ((root + (dimFifth ? 6 : 7)) % 12 + 12) % 12;
+    return [root, third, fifth];
+}
+function hwSkipsChordTone(hi, lo, tones) {
+    if (!(hi > lo)) return false;
+    for (let midi = Math.ceil(lo); midi < hi; midi++) {
+        if (tones.indexOf(((midi % 12) + 12) % 12) >= 0) return true;
+    }
+    return false;
+}
+function hwApplyChordRules(results, rules) {
+    if (!Array.isArray(rules) || !rules.length) return;
+    results.forEach((res, i) => {
+        const rule = rules[i];
+        if (!res || res.missingLabel || !rule || (!rule.arrangement && !rule.tbInterval)) return;
+        const chord = hwChordFromBeat(res.m, res.beat);
+        if (chord.missing) return;
+        const ident = hwIdentifyChord(chord.parsed);
+        if (!ident || ident.root == null) return;
+        const S = chord.parsed[0].midi, A = chord.parsed[1].midi, T = chord.parsed[2].midi, B = chord.parsed[3].midi;
+        const addErr = (msg, v) => {
+            if (!res.errors) res.errors = [];
+            if (res.errors.indexOf(msg) < 0) res.errors.push(msg);
+            if (res.parts && (v === 'A' || v === 'T' || v === 'B')) res.parts[v] = 0;
+        };
+        if (rule.arrangement === 'close') {
+            const tones = hwChordTonesPcs(ident);
+            if (hwSkipsChordTone(S, A, tones) || hwSkipsChordTone(A, T, tones)) addErr('密集排列不应跳过和弦音', 'A');
+        }
+        if (rule.tbInterval === 'simple' && (T - B) > 12) addErr('此处应为单音程（T 与 B 不超过八度）', 'B');
+        else if (rule.tbInterval === 'compound' && (T - B) <= 12) addErr('此处应为复音程（T 与 B 超过八度）', 'B');
+        if (res.parts) res.score = Math.round((res.parts.A + res.parts.T + res.parts.B + res.parts.label) * 1.25 * 100) / 100;
+        res.ok = !(res.errors && res.errors.length);
+    });
 }
 function hwDoubledPc(parsed) {
     const counts = {};
@@ -5383,6 +5458,23 @@ function hwRunCheck() {
                 return { m: item.m, beat: item.lbl.beat, ok: false, errors: ['检查出错：' + (e && e.message ? e.message : '')], parts: { A: 0, T: 0, B: 0, label: 0 }, score: 0 };
             }
         });
+        // 连接题：校验每个和弦是否符合题干要求的功能/转位（如应写终止四六却写了下属 → 该和弦 0 分）
+        if (quizCfg && Array.isArray(quizCfg.expectedChords) && quizCfg.expectedChords.length) {
+            results.forEach((res, i) => {
+                const exp = quizCfg.expectedChords[i];
+                if (!res || res.missingLabel || !exp) return;
+                const lbl = labeled[i] && labeled[i].lbl;
+                if (lbl && !hwLabelMatchesExpected(lbl, exp)) {
+                    res.parts = { A: 0, T: 0, B: 0, label: 0 };
+                    res.score = 0;
+                    res.ok = false;
+                    if (!res.errors) res.errors = [];
+                    const expName = exp.label || (exp.func + (exp.inv === 'none' ? '' : exp.inv));
+                    res.errors.push('和弦不符合题目要求（应为' + expName + '）');
+                }
+            });
+        }
+        hwApplyChordRules(results, quizCfg && quizCfg.chordRules);
     }
     const voiceNames = ['S', 'A', 'T', 'B'];
     const failVoiceInResult = (res, v) => {
@@ -5760,15 +5852,37 @@ function addExportWatermark(canvas) {
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
-    const text = '王向辉 · 内蒙古民族大学音乐学院 · ' + hwFormatDateTime(new Date());
-    const fontSize = Math.max(14, Math.round(h * 0.016));
+    const timeText = hwFormatDateTime(new Date());
+    // 铺满整张图的斜向水印：和声学 + 时间，低透明度，难以被 AI 局部修改抹掉
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = 'rgba(123, 31, 162, 0.4)';
+    const tileText = '和声学 · ' + timeText;
+    const tileFontSize = Math.max(18, Math.round(h * 0.03));
+    ctx.font = 'bold ' + tileFontSize + 'px -apple-system, PingFang SC, Microsoft YaHei, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(123, 31, 162, 0.12)';
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(-Math.PI / 6);
+    const stepX = Math.max(200, tileFontSize * 4.2);
+    const stepY = Math.max(120, tileFontSize * 2.4);
+    const diag = Math.sqrt(w * w + h * h);
+    for (let y = -diag; y <= diag; y += stepY) {
+        for (let x = -diag; x <= diag; x += stepX) {
+            ctx.fillText(tileText, x, y);
+        }
+    }
+    ctx.restore();
+    // 右下角作者信息（保留，作为更醒目的版权落款）
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const authorText = '王向辉 · 内蒙古民族大学音乐学院 · ' + timeText;
+    const fontSize = Math.max(14, Math.round(h * 0.016));
+    ctx.fillStyle = 'rgba(123, 31, 162, 0.5)';
     ctx.font = 'bold ' + fontSize + 'px -apple-system, PingFang SC, Microsoft YaHei, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(text, w - 20, h - 16);
+    ctx.fillText(authorText, w - 20, h - 16);
     ctx.restore();
 }
 // 检测是否处于内嵌浏览器（学习通/微信等 WebView）环境：这类环境对 a.download 支持不完整
@@ -6189,7 +6303,12 @@ function hwSetupHomeworkEvents() {
             const m = loc.measure, beat = loc.beat;
             if (hwState.mode === 'label') { hwPlaceChordLabel(m, beat); return; }
             if (hwState.mode === 'tie') { hwHandleTieClick(m, beat); return; }
-            if (hwState.mode === 'erase') { hwDeleteAt(m, beat); return; }
+            if (hwState.mode === 'erase') {
+                const g = hwState.ui.measureGeom[m];
+                if (g && pt.y >= g.chordY - 16 && pt.y <= g.chordY + 26) hwDeleteLabelAt(m, beat);
+                else hwDeleteNoteAt(m, beat);
+                return;
+            }
             if (hwState.mode === 'rest') { hwInsertRestAt(m, beat); return; }
             hwState.caret = { m: m, beat: beat };
             hwMarkDraftDirty();

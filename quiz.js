@@ -1165,7 +1165,7 @@ const Quiz = (function () {
         // 配和声题：除去调式调性 2 分，其余分数按「当前题和弦数量」均分，每和弦再由 A/T/B 音与标记 4 项平分
         const hasKeyCheck = quizExpectedKeyIndex(q) >= 0;
         if (q.type === 'link') {
-            window.__hwQuizCheck = { type: 'link', maxChords: Math.max(1, Math.round(((q.score || 0) - 2) / 4)) };
+            window.__hwQuizCheck = { type: 'link', maxChords: Math.max(1, Math.round(((q.score || 0) - 2) / 4)), expectedChords: quizExpectedChordSeq(q), chordRules: quizExpectedChordRules(q) };
         } else if (q.type === 'harmonize') {
             window.__hwQuizCheck = {
                 type: 'harmonize',
@@ -1407,6 +1407,84 @@ const Quiz = (function () {
         if (typeof q.answerKey === 'number' && q.answerKey >= 0) return q.answerKey;
         if (typeof q.autoKey === 'number' && q.autoKey >= 0) return q.autoKey;
         return quizDeriveKeyIndex(q.text);
+    }
+
+    // 从连接题题干解析「预期和弦序列」（如「下属和弦…到终止四六和弦」→ [S, K64]）。
+    // 仅解析功能名称；解析不到明确序列时返回 null（不强制校验，避免误伤）。
+    function quizExpectedChordSeq(q) {
+        const text = String(q && q.text ? q.text : '');
+        if (!text) return null;
+        const keyIdx = quizExpectedKeyIndex(q);
+        const major = keyIdx < 0 ? true : (typeof HW_KEY_OPTIONS !== 'undefined' && HW_KEY_OPTIONS[keyIdx] ? HW_KEY_OPTIONS[keyIdx].major !== false : true);
+        const T = major ? 'T' : 't';
+        const S = major ? 'S' : 's';
+        const D = 'D';
+        let body = text;
+        const reqIdx = text.indexOf('要求：');
+        if (reqIdx >= 0) body = text.slice(reqIdx + 3);
+        const ruleList = [
+            { term: '终止四六和弦', out: () => ({ func: 'K', inv: '64', label: '终止四六和弦' }) },
+            { term: '下属四六和弦', out: () => ({ func: S, inv: '64', label: '下属四六和弦' }) },
+            { term: '主四六和弦', out: () => ({ func: T, inv: '64', label: '主四六和弦' }) },
+            { term: '属四六和弦', out: () => ({ func: D, inv: '64', label: '属四六和弦' }) },
+            { term: '下属六和弦', out: () => ({ func: S, inv: '6', label: '下属六和弦' }) },
+            { term: '主六和弦', out: () => ({ func: T, inv: '6', label: '主六和弦' }) },
+            { term: '属六和弦', out: () => ({ func: D, inv: '6', label: '属六和弦' }) },
+            { term: '属七和弦', out: () => ({ func: D, inv: '7', label: '属七和弦' }) },
+            { term: '同和弦转换', out: () => ({ repeat: true }) },
+            { term: '下属三和弦', out: () => ({ func: S, inv: 'none', label: '下属和弦' }) },
+            { term: '主三和弦', out: () => ({ func: T, inv: 'none', label: '主和弦' }) },
+            { term: '属三和弦', out: () => ({ func: D, inv: 'none', label: '属和弦' }) },
+            { term: '下属和弦', out: () => ({ func: S, inv: 'none', label: '下属和弦' }) },
+            { term: '主和弦', out: () => ({ func: T, inv: 'none', label: '主和弦' }) },
+            { term: '属和弦', out: () => ({ func: D, inv: 'none', label: '属和弦' }) }
+        ].sort((a, b) => b.term.length - a.term.length);
+        const termRe = new RegExp(ruleList.map(r => r.term).join('|'), 'g');
+        const hits = [];
+        let m;
+        while ((m = termRe.exec(body)) !== null) {
+            const rule = ruleList.find(r => r.term === m[0]);
+            if (rule) hits.push(rule);
+        }
+        const seq = [];
+        hits.forEach(h => {
+            const out = h.out();
+            if (out.repeat) {
+                const prev = seq[seq.length - 1];
+                if (prev) seq.push({ func: prev.func, inv: prev.inv, label: prev.label });
+            } else {
+                seq.push(out);
+            }
+        });
+        return seq.length ? seq : null;
+    }
+
+    // 从连接题题干解析每个和弦的「排列法 / 单复音程」写作要求（按和弦位置对齐）
+    function quizExpectedChordRules(q) {
+        const text = String(q && q.text ? q.text : '');
+        if (!text) return null;
+        let body = text;
+        const reqIdx = text.indexOf('要求：');
+        if (reqIdx >= 0) body = text.slice(reqIdx + 3);
+        const terms = ['终止四六和弦','下属四六和弦','主四六和弦','属四六和弦','下属六和弦','主六和弦','属六和弦','属七和弦','同和弦转换','下属三和弦','主三和弦','属三和弦','下属和弦','主和弦','属和弦'].sort((a, b) => b.length - a.length);
+        const termRe = new RegExp(terms.join('|'), 'g');
+        const spans = [];
+        let m;
+        while ((m = termRe.exec(body)) !== null) spans.push({ idx: m.index, term: m[0] });
+        if (!spans.length) return null;
+        const rules = [];
+        for (let i = 0; i < spans.length; i++) {
+            const start = spans[i].idx;
+            const end = (i + 1 < spans.length) ? spans[i + 1].idx : body.length;
+            const seg = body.slice(start, end);
+            let arrangement = null, tbInterval = null;
+            if (/密集排列/.test(seg)) arrangement = 'close';
+            else if (/开放排列/.test(seg)) arrangement = 'open';
+            const im = seg.match(/第\s*3、4\s*声部之间为(单音程|复音程)/);
+            if (im) tbInterval = (im[1] === '单音程') ? 'simple' : 'compound';
+            rules.push({ arrangement, tbInterval });
+        }
+        return rules;
     }
 
     // 和弦 4 项（A/T/B 声部音 + 和弦标记）得分比例（0~1）；兼容旧数据只有 score 的情况
@@ -2462,6 +2540,7 @@ const Quiz = (function () {
             quizNormAnswer,
             quizDeriveKeyIndex,
             quizExpectedKeyIndex,
+            quizExpectedChordSeq,
             setSession: s => { session = s; },
             getSession: () => session
         }
