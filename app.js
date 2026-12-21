@@ -4213,7 +4213,7 @@ const HW_KEY_OPTIONS = [
     { letter: 'e', acc: '♭', major: false, spec: 'Gb' }
 ];
 // 大谱表间距加宽一倍：高音谱表与低音谱表顶距 100 → 200，避免 A/T 声部符干交叉
-const HW_STAVE_X = 40, HW_TREBLE_Y = 30, HW_BASS_Y = 230, HW_SYSTEM_HEIGHT = 350, HW_CHORD_LABEL_OFFSET = 340;
+const HW_STAVE_X = 40, HW_TREBLE_Y = 30, HW_BASS_Y = 150, HW_SYSTEM_HEIGHT = 290, HW_CHORD_LABEL_OFFSET = 260;
 
 let hwState = null;
 function hwNewMeasure() { return { voices: { S: [], A: [], T: [], B: [] }, chordLabels: [], texts: [] }; }
