@@ -5147,6 +5147,9 @@ function hwApplyChordRules(results, rules) {
         if (rule.arrangement === 'close') {
             const tones = hwChordTonesPcs(ident);
             if (hwSkipsChordTone(S, A, tones) || hwSkipsChordTone(A, T, tones)) addErr('密集排列不应跳过和弦音', 'A');
+        } else if (rule.arrangement === 'open') {
+            const tones = hwChordTonesPcs(ident);
+            if (!hwSkipsChordTone(S, A, tones) && !hwSkipsChordTone(A, T, tones)) addErr('开放排列应跳过和弦音（当前为密集排列）', 'A');
         }
         if (rule.tbInterval === 'simple' && (T - B) > 12) addErr('此处应为单音程（T 与 B 不超过八度）', 'B');
         else if (rule.tbInterval === 'compound' && (T - B) <= 12) addErr('此处应为复音程（T 与 B 超过八度）', 'B');
@@ -5864,8 +5867,9 @@ function addExportWatermark(canvas) {
     ctx.fillStyle = 'rgba(123, 31, 162, 0.12)';
     ctx.translate(w / 2, h / 2);
     ctx.rotate(-Math.PI / 6);
-    const stepX = Math.max(200, tileFontSize * 4.2);
-    const stepY = Math.max(120, tileFontSize * 2.4);
+    const textW = ctx.measureText(tileText).width;
+    const stepX = Math.ceil(textW) + 70;
+    const stepY = Math.ceil(tileFontSize * 2.6) + 24;
     const diag = Math.sqrt(w * w + h * h);
     for (let y = -diag; y <= diag; y += stepY) {
         for (let x = -diag; x <= diag; x += stepX) {
